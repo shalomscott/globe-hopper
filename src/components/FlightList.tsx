@@ -1,4 +1,5 @@
 import { Fragment } from 'react'
+import { ArrowRight, MoonStar, Pencil, Trash2 } from 'lucide-react'
 import { daysBetween, fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/geo'
 import type { ResolvedFlight } from '../types'
 
@@ -39,7 +40,7 @@ export function FlightList({
                 <div className="flight-route">
                   <span className="route-code">{f.from}</span>
                   <span className="route-arrow" aria-hidden>
-                    →
+                    <ArrowRight size={14} strokeWidth={2.2} />
                   </span>
                   <span className="route-code">{f.to}</span>
                   <span className="route-cities">
@@ -64,7 +65,7 @@ export function FlightList({
                     onEdit(f)
                   }}
                 >
-                  ✎
+                  <Pencil size={13} />
                 </button>
                 <button
                   type="button"
@@ -75,7 +76,7 @@ export function FlightList({
                     onDelete(f.id)
                   }}
                 >
-                  ✕
+                  <Trash2 size={13} />
                 </button>
               </div>
               )}
@@ -83,6 +84,7 @@ export function FlightList({
             {stayNights !== null && stayNights > 0 && (
               <li className="stay-chip" aria-label={`${stayNights} nights in ${f.toAirport.city}`}>
                 <span className="stay-dots" aria-hidden />
+                <MoonStar size={12} aria-hidden />
                 {stayNights} {stayNights === 1 ? 'night' : 'nights'} in {f.toAirport.city}
                 <span className="stay-dots" aria-hidden />
               </li>

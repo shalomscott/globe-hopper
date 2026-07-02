@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Earth, Eye, Pencil, Play, PlaneTakeoff, Send } from 'lucide-react'
 import { Globe, type GlobeHandle } from './components/Globe'
 import { FlightForm } from './components/FlightForm'
 import { FlightList } from './components/FlightList'
 import { StatsBar } from './components/StatsBar'
 import { getAirport } from './lib/airports'
-import { distanceKm } from './lib/geo'
+import { distanceKm, fmtDistance } from './lib/geo'
 import { encodeTrip, EXAMPLE_TRIP, loadInitialTrip, newId, saveLocal, writeHash } from './lib/encoding'
 import type { Flight, ResolvedFlight, Trip } from './types'
 
@@ -41,8 +42,15 @@ export default function App() {
     localStorage.getItem('globe-hopper-units') === 'mi' ? 'mi' : 'km',
   )
   const [toast, setToast] = useState('')
+  // Mobile bottom sheet: shared trips open with the globe front and center.
+  const [sheetOpen, setSheetOpen] = useState(
+    () => !(initial.view && initial.trip.flights.length),
+  )
   const globeRef = useRef<GlobeHandle>(null)
   const toastTimer = useRef<number>(0)
+  const sheetRef = useRef<HTMLElement>(null)
+  const grabRef = useRef<HTMLButtonElement>(null)
+  const drag = useRef({ y: 0, t: 0, dy: 0, active: false, moved: false })
 
   const flights = useMemo(() => resolve(trip.flights), [trip.flights])
 
@@ -100,9 +108,11 @@ export default function App() {
 
   const hasFlights = flights.length > 0
   const viewing = mode === 'view'
+  const totalKm = useMemo(() => flights.reduce((s, f) => s + f.distanceKm, 0), [flights])
 
   const enterEdit = () => {
     setMode('edit')
+    setSheetOpen(true)
     showToast('This trip is yours to edit now')
   }
 
@@ -111,13 +121,75 @@ export default function App() {
     setMode('view')
   }
 
+  const playTrip = () => {
+    globeRef.current?.playTrip()
+    setSheetOpen(false) // give the globe the whole screen on mobile
+  }
+
+  // Bottom sheet drag (the grab handle only exists on small screens).
+  const grabDown = (e: React.PointerEvent) => {
+    drag.current = { y: e.clientY, t: performance.now(), dy: 0, active: true, moved: false }
+    grabRef.current?.setPointerCapture(e.pointerId)
+  }
+  const grabMove = (e: React.PointerEvent) => {
+    const d = drag.current
+    const sheet = sheetRef.current
+    if (!d.active || !sheet) return
+    d.dy = e.clientY - d.y
+    if (!d.moved && Math.abs(d.dy) < 7) return
+    d.moved = true
+    const closed = sheet.offsetHeight - (grabRef.current?.offsetHeight ?? 78)
+    const base = sheetOpen ? 0 : closed
+    const y = Math.min(closed, Math.max(0, base + d.dy))
+    sheet.classList.add('dragging')
+    sheet.style.transform = `translateY(${y}px)`
+  }
+  const grabUp = () => {
+    const d = drag.current
+    const sheet = sheetRef.current
+    if (!d.active) return
+    d.active = false
+    if (sheet) {
+      sheet.classList.remove('dragging')
+      sheet.style.transform = ''
+    }
+    if (!d.moved) {
+      setSheetOpen((o) => !o) // a tap toggles
+      return
+    }
+    const v = d.dy / Math.max(1, performance.now() - d.t) // px per ms
+    if (sheetOpen) setSheetOpen(!(d.dy > 70 || v > 0.45))
+    else setSheetOpen(d.dy < -60 || v < -0.45)
+  }
+
   return (
     <div className="app">
-      <aside className="sidebar">
+      <aside className={`sidebar${sheetOpen ? ' sheet-open' : ''}`} ref={sheetRef}>
+        <button
+          type="button"
+          className="sheet-grab"
+          ref={grabRef}
+          aria-expanded={sheetOpen}
+          aria-label={sheetOpen ? 'Collapse itinerary panel' : 'Expand itinerary panel'}
+          onPointerDown={grabDown}
+          onPointerMove={grabMove}
+          onPointerUp={grabUp}
+          onPointerCancel={grabUp}
+        >
+          <span className="grab-bar" aria-hidden />
+          <span className="sheet-peek-info">
+            <strong>{trip.title || (hasFlights ? 'Trip itinerary' : 'Globe Hopper')}</strong>
+            <span>
+              {hasFlights
+                ? `${flights.length} flight${flights.length === 1 ? '' : 's'} · ${fmtDistance(totalKm, units)}`
+                : 'Tap to plan your trip'}
+            </span>
+          </span>
+        </button>
         <header className="sidebar-header">
           <div className="brand">
             <span className="brand-mark" aria-hidden>
-              🌍
+              <Earth size={19} strokeWidth={2.1} />
             </span>
             <span className="brand-name">Globe Hopper</span>
           </div>
@@ -147,11 +219,11 @@ export default function App() {
         {hasFlights ? (
           <>
             <div className="list-toolbar">
-              <button type="button" className="btn btn-ghost" onClick={() => globeRef.current?.playTrip()}>
-                ▶ Fly {viewing ? 'the' : 'my'} trip
+              <button type="button" className="btn btn-ghost" onClick={playTrip}>
+                <Play size={14} strokeWidth={2.4} /> Fly {viewing ? 'the' : 'my'} trip
               </button>
               <button type="button" className="btn btn-share" onClick={share}>
-                Share trip
+                <Send size={14} strokeWidth={2.4} /> Share trip
               </button>
               {viewing ? (
                 <button
@@ -161,7 +233,7 @@ export default function App() {
                   title="Edit this trip"
                   aria-label="Edit this trip"
                 >
-                  ✎
+                  <Pencil size={15} />
                 </button>
               ) : (
                 <button
@@ -171,7 +243,7 @@ export default function App() {
                   title="Preview the clean read-only view"
                   aria-label="Preview the clean read-only view"
                 >
-                  👁
+                  <Eye size={16} />
                 </button>
               )}
             </div>
@@ -192,6 +264,7 @@ export default function App() {
           </>
         ) : (
           <div className="empty-state">
+            <PlaneTakeoff size={28} className="empty-icon" aria-hidden />
             <p className="empty-title">Where to first?</p>
             <p className="empty-sub">
               Add your flights above and watch them arc across the globe. Everything lives in the
@@ -209,7 +282,7 @@ export default function App() {
 
         <footer className="sidebar-footer">
           {viewing
-            ? 'Shared with Globe Hopper · drag the globe, scroll to zoom · tap ✎ to make this trip yours'
+            ? 'Shared with Globe Hopper · drag the globe, scroll to zoom · tap the pencil to make this trip yours'
             : 'Fully client-side · your trip lives in the URL · drag the globe, scroll to zoom'}
         </footer>
       </aside>

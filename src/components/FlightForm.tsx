@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ArrowLeftRight, Check, Plus } from 'lucide-react'
 import { AirportInput } from './AirportInput'
 import type { Flight, ResolvedFlight } from '../types'
 
@@ -65,7 +66,7 @@ export function FlightForm({ flights, editing, onSubmit, onCancelEdit }: FlightF
       <div className="form-route">
         <AirportInput label="From" value={from} onChange={setFrom} placeholder="TLV, Tel Aviv…" />
         <button type="button" className="swap-btn" onClick={swap} title="Swap airports" aria-label="Swap airports">
-          ⇄
+          <ArrowLeftRight size={14} />
         </button>
         <AirportInput label="To" value={to} onChange={setTo} placeholder="JFK, New York…" />
       </div>
@@ -109,7 +110,15 @@ export function FlightForm({ flights, editing, onSubmit, onCancelEdit }: FlightF
       </div>
       <div className="form-actions">
         <button type="submit" className="btn btn-primary">
-          {editing ? 'Save changes' : '+ Add flight'}
+          {editing ? (
+            <>
+              <Check size={15} strokeWidth={2.6} /> Save changes
+            </>
+          ) : (
+            <>
+              <Plus size={15} strokeWidth={2.6} /> Add flight
+            </>
+          )}
         </button>
         {editing && (
           <button type="button" className="btn btn-ghost" onClick={onCancelEdit}>

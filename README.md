@@ -8,8 +8,9 @@ Plot your flight itinerary on a beautiful interactive globe and share it with a 
 - **Effortless entry** — airport autocomplete over 5,300+ IATA airports (searchable by code, city, or name), chained legs (next origin prefills from last destination), automatic chronological ordering.
 - **Fly the trip** — a playback mode that flies a little plane along each leg while the camera follows.
 - **Trip stats** — total distance (km/mi toggle), time in the air, countries visited, plus "n nights in ..." stay chips between legs.
-- **Share with a link** — the whole itinerary is compactly encoded in the URL hash. Shared links open in a clean **read-only presentation mode** (no editing chrome); recipients can tap ✎ to make the trip their own.
-- Respects `prefers-reduced-motion`; trips also persist to localStorage.
+- **Share with a link** — the whole itinerary is compactly encoded in the URL hash. Shared links open in a clean **read-only presentation mode** (no editing chrome); recipients can tap the pencil to make the trip their own.
+- **Mobile bottom sheet** — on phones the globe fills the screen and the itinerary lives in a draggable bottom sheet that snaps between a slim peek bar and a full panel.
+- Crisp [Lucide](https://lucide.dev) icons; respects `prefers-reduced-motion`; trips also persist to localStorage.
 
 ## URL format
 
