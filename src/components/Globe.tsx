@@ -1,17 +1,15 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import {
-  geoCircle,
   geoDistance,
   geoGraticule10,
   geoInterpolate,
   geoOrthographic,
   geoPath,
-  type GeoPermissibleObjects,
 } from 'd3-geo'
 import { feature, mesh } from 'topojson-client'
 import worldData from 'world-atlas/countries-110m.json'
 import { AIRPORTS } from '../data/airports'
-import { antisolarPoint } from '../lib/sun'
+import { antisolarPoint, subsolarPoint } from '../lib/sun'
 import type { ResolvedFlight } from '../types'
 
 export interface GlobeHandle {
@@ -22,7 +20,6 @@ export interface GlobeHandle {
 interface GlobeProps {
   flights: ResolvedFlight[]
   selectedId: string | null
-  theme: 'day' | 'night'
   onSelect(id: string | null): void
 }
 
@@ -30,6 +27,7 @@ interface GlobeProps {
 const world = worldData as any
 const countries = feature(world, world.objects.countries) as any
 const borders = mesh(world, world.objects.countries, (a: any, b: any) => a !== b)
+const coastline = mesh(world, world.objects.countries, (a: any, b: any) => a === b)
 const graticule = geoGraticule10()
 
 // Arc gradient: origin (warm amber) → destination (rose). Direction is also
@@ -48,41 +46,20 @@ const ARC_COLORS = Array.from({ length: ARC_SAMPLES + 1 }, (_, i) => {
 const LABEL_TEXT = '#e6edf7'
 const LABEL_BG = 'rgba(9,16,31,0.78)'
 
-// Day/night globe themes as numeric colors, cross-faded per frame so toggling
-// melts from one look to the other instead of snapping.
-const NIGHT = {
-  ocean0: [20, 38, 74],
-  ocean1: [10, 21, 38],
-  land: [35, 52, 80],
-  border: [148, 163, 184, 0.16],
-  graticule: [148, 163, 184, 0.06],
-  atmo: [96, 165, 250],
-  atmoA: 0.22,
-  limbA: 0.42,
-  starDim: 1,
-  shadeA: 0.065, // per-ring terminator shading
-  cloudA: 0.12,
-}
-const DAY = {
-  ocean0: [62, 151, 221],
-  ocean1: [30, 95, 168],
-  land: [141, 191, 110],
-  border: [255, 255, 255, 0.3],
-  graticule: [255, 255, 255, 0.08],
-  atmo: [125, 211, 252],
-  atmoA: 0.38,
-  limbA: 0.3,
-  starDim: 0.6,
-  shadeA: 0.105,
-  cloudA: 0.3,
-}
-const mixN = (a: number, b: number, t: number) => a + (b - a) * t
-const mixRGB = (a: number[], b: number[], t: number) =>
-  `rgb(${Math.round(mixN(a[0], b[0], t))},${Math.round(mixN(a[1], b[1], t))},${Math.round(mixN(a[2], b[2], t))})`
-const mixRGBA = (a: number[], b: number[], t: number) =>
-  `rgba(${Math.round(mixN(a[0], b[0], t))},${Math.round(mixN(a[1], b[1], t))},${Math.round(
-    mixN(a[2], b[2], t),
-  )},${mixN(a[3], b[3], t).toFixed(3)})`
+// One sun-lit planet: a blue-marble base, with the actual night side darkened
+// per-pixel by the shading pass (no theme toggle — the sun decides).
+const OCEAN_CENTER = 'rgb(64,152,222)'
+const OCEAN_EDGE = 'rgb(24,82,150)'
+const LAND_FILL = 'rgb(139,190,108)'
+const COAST_STROKE = 'rgba(12,45,85,0.42)'
+const BORDER_STROKE = 'rgba(255,255,255,0.3)'
+const GRATICULE_STROKE = 'rgba(255,255,255,0.07)'
+const ATMO = [125, 211, 252]
+const ATMO_A = 0.36
+const LIMB_A = 0.34
+const STAR_DIM = 0.75
+const NIGHT_MAX = 0.62 // deepest night darkening
+const ARC_HALO = 'rgb(12,28,56)'
 
 // City lights on the night side, straight from the airport DB: every large
 // airport plus a thinned sample of scheduled mediums (~1,300 points).
@@ -90,26 +67,25 @@ const CITY_LIGHTS: Array<[number, number, number]> = AIRPORTS.filter(
   (a, i) => a[6] === 0 || (a[6] === 1 && i % 3 === 0),
 ).map((a) => [a[5], a[4], a[6]])
 
-// Drifting cloud clusters: puffs of [dLon, dLat, radiusDeg] around a center.
+// Drifting cumulus clusters, one sprite stamp each.
 // Tropics drift east→west (trade winds), mid-latitudes west→east.
 interface Cloud {
   lon: number
   lat: number
   speed: number
-  puffs: Array<[number, number, number]>
+  size: number // angular width, degrees
+  variant: number
 }
-const CLOUDS: Cloud[] = Array.from({ length: 26 }, () => {
-  const lat = (Math.asin(Math.random() * 1.8 - 0.9) * 180) / Math.PI
+const CLOUD_VARIANTS = 4
+const CLOUDS: Cloud[] = Array.from({ length: 20 }, () => {
+  const lat = (Math.asin(Math.random() * 1.7 - 0.85) * 180) / Math.PI
   const zonal = Math.abs(lat) < 28 ? -1 : 1
   return {
     lon: Math.random() * 360 - 180,
     lat,
-    speed: zonal * (0.04 + Math.random() * 0.08),
-    puffs: Array.from({ length: 3 + Math.floor(Math.random() * 4) }, () => [
-      (Math.random() - 0.5) * 14,
-      (Math.random() - 0.5) * 5,
-      2.2 + Math.random() * 4.2,
-    ]),
+    speed: zonal * (0.03 + Math.random() * 0.06),
+    size: 8 + Math.random() * 10,
+    variant: Math.floor(Math.random() * CLOUD_VARIANTS),
   }
 })
 
@@ -191,7 +167,6 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
     lastInteraction: 0,
     playback: null as Playback | null,
     reducedMotion: false,
-    themeMix: 0, // 0 = night, 1 = day; eased toward the theme prop
   })
   const geomsRef = useRef<ArcGeom[]>([])
   const badgesRef = useRef<Array<{ x: number; y: number; id: string }>>([])
@@ -256,44 +231,131 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
 
     const v = view.current
     v.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    v.themeMix = propsRef.current.theme === 'day' ? 1 : 0
 
     let w = container.clientWidth
     let h = container.clientHeight
     let raf = 0
     let lastFrame = performance.now()
 
-    // Soft cloud sprite, drawn once and stamped per puff (cheaper than
-    // per-frame radial gradients).
-    const cloudSprite = document.createElement('canvas')
-    cloudSprite.width = cloudSprite.height = 64
-    const sctx = cloudSprite.getContext('2d')!
-    const cg = sctx.createRadialGradient(32, 32, 2, 32, 32, 30)
-    cg.addColorStop(0, 'rgba(255,255,255,0.9)')
-    cg.addColorStop(0.55, 'rgba(255,255,255,0.45)')
-    cg.addColorStop(1, 'rgba(255,255,255,0)')
-    sctx.fillStyle = cg
-    sctx.fillRect(0, 0, 64, 64)
+    // Cumulus sprites: a handful of pre-rendered puff clusters (lit + shadow
+    // pair per variant), stamped per cloud — structured clouds without
+    // per-frame gradient cost.
+    const cloudSprites: Array<{ lit: HTMLCanvasElement; shade: HTMLCanvasElement }> = []
+    for (let vi = 0; vi < CLOUD_VARIANTS; vi++) {
+      const lit = document.createElement('canvas')
+      lit.width = 160
+      lit.height = 96
+      const g = lit.getContext('2d')!
+      const puffCount = 7 + Math.floor(Math.random() * 5)
+      for (let i = 0; i < puffCount; i++) {
+        // cluster along a horizontal axis, bigger puffs in the middle,
+        // bottoms roughly aligned → classic flat-based cumulus
+        const t = i / (puffCount - 1)
+        const px = 24 + t * 112 + (Math.random() - 0.5) * 14
+        const mid = 1 - Math.abs(t - 0.5) * 2
+        const pr = 12 + mid * 16 + Math.random() * 8
+        const py = Math.min(62 - pr * 0.2, 30 + Math.random() * 22) + pr * 0.3
+        const pg = g.createRadialGradient(px, py - pr * 0.25, pr * 0.12, px, py, pr)
+        pg.addColorStop(0, 'rgba(255,255,255,0.85)')
+        pg.addColorStop(0.6, 'rgba(255,255,255,0.5)')
+        pg.addColorStop(1, 'rgba(255,255,255,0)')
+        g.fillStyle = pg
+        g.beginPath()
+        g.arc(px, py, pr, 0, Math.PI * 2)
+        g.fill()
+      }
+      const shade = document.createElement('canvas')
+      shade.width = lit.width
+      shade.height = lit.height
+      const sg = shade.getContext('2d')!
+      sg.drawImage(lit, 0, 0)
+      sg.globalCompositeOperation = 'source-in'
+      sg.fillStyle = 'rgb(15,45,90)'
+      sg.fillRect(0, 0, shade.width, shade.height)
+      cloudSprites.push({ lit, shade })
+    }
 
-    // Sun position + terminator rings, refreshed once a minute.
+    // Sun position, refreshed once a minute: subsolar/antisolar points plus
+    // the sun's unit vector for the per-pixel shading pass.
     let sunCache: {
       stamp: number
+      sub: [number, number]
       anti: [number, number]
-      rings: GeoPermissibleObjects[]
+      vec: [number, number, number]
     } | null = null
     const sunNow = () => {
       const stamp = Math.floor(Date.now() / 60000)
       if (!sunCache || sunCache.stamp !== stamp) {
-        const anti = antisolarPoint(new Date())
-        const circle = geoCircle().center(anti)
-        // nested circles → soft penumbra around the terminator
+        const sub = subsolarPoint(new Date())
+        const la = (sub[1] * Math.PI) / 180
+        const lo = (sub[0] * Math.PI) / 180
         sunCache = {
           stamp,
-          anti,
-          rings: [98, 94.5, 91, 87.5, 84].map((r) => circle.radius(r)()),
+          sub,
+          anti: antisolarPoint(new Date()),
+          vec: [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)],
         }
       }
       return sunCache
+    }
+
+    // Low-res offscreen canvas for day/night shading: each pixel's angle to
+    // the sun is a dot product in view space, giving a perfectly smooth
+    // terminator (plus a warm twilight band) when scaled over the globe.
+    const SHADE_S = 112
+    const shadeCanvas = document.createElement('canvas')
+    shadeCanvas.width = shadeCanvas.height = SHADE_S
+    const shadeCtx = shadeCanvas.getContext('2d')!
+    const shadeImg = shadeCtx.createImageData(SHADE_S, SHADE_S)
+
+    const renderShade = (sunVec: [number, number, number]) => {
+      const lam0 = (-v.rot[0] * Math.PI) / 180
+      const phi0 = (-v.rot[1] * Math.PI) / 180
+      const cosP = Math.cos(phi0)
+      const sinP = Math.sin(phi0)
+      const cosL = Math.cos(lam0)
+      const sinL = Math.sin(lam0)
+      const [sx, sy, sz] = sunVec
+      // sun vector in view basis (east, north, forward)
+      const se = -sinL * sx + cosL * sy
+      const sn = -sinP * cosL * sx - sinP * sinL * sy + cosP * sz
+      const sf = cosP * cosL * sx + cosP * sinL * sy + sinP * sz
+      const data = shadeImg.data
+      let k = 0
+      for (let j = 0; j < SHADE_S; j++) {
+        const vv = ((j + 0.5) / SHADE_S) * 2 - 1 // screen y, down+
+        for (let i = 0; i < SHADE_S; i++, k += 4) {
+          let uu = ((i + 0.5) / SHADE_S) * 2 - 1
+          let vv2 = vv
+          const rr = uu * uu + vv * vv
+          if (rr > 1) {
+            // outside the disk: extend the limb value so upscaling never
+            // leaves a bright rim (the draw is clipped to the globe circle)
+            const inv = 1 / Math.sqrt(rr)
+            uu *= inv
+            vv2 *= inv
+          }
+          const d =
+            uu * se - vv2 * sn + (rr < 1 ? Math.sqrt(1 - rr) : 0) * sf // cos(angle to sun)
+          // night darkening: smoothstep across a ~18° twilight band
+          let t = (d + 0.02) / 0.32
+          t = t < 0 ? 0 : t > 1 ? 1 : t
+          const night = (1 - t * t * (3 - 2 * t)) * NIGHT_MAX
+          // warm sunset glow hugging the day side of the terminator
+          const band = 1 - Math.abs(d - 0.07) / 0.14
+          const warm = band > 0 ? band * band * 0.16 : 0
+          const a = night + warm
+          if (a < 0.004) {
+            data[k + 3] = 0
+            continue
+          }
+          data[k] = (6 * night + 255 * warm) / a
+          data[k + 1] = (12 * night + 132 * warm) / a
+          data[k + 2] = (30 * night + 70 * warm) / a
+          data[k + 3] = Math.min(255, a * 255)
+        }
+      }
+      shadeCtx.putImageData(shadeImg, 0, 0)
     }
 
     starsRef.current = Array.from({ length: 170 }, () => ({
@@ -400,27 +462,18 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       const R = baseR * v.zoom
       projection.rotate([v.rot[0], v.rot[1]]).translate([cx, cy]).scale(R)
 
-      // ease theme cross-fade (0 = night, 1 = day)
-      const themeTarget = propsRef.current.theme === 'day' ? 1 : 0
-      v.themeMix = v.reducedMotion
-        ? themeTarget
-        : v.themeMix + (themeTarget - v.themeMix) * (1 - Math.exp(-dt * 3.5))
-      const m = Math.abs(v.themeMix - themeTarget) < 0.002 ? themeTarget : v.themeMix
-      v.themeMix = m
-
       const sun = sunNow()
       const viewCenter: [number, number] = [-v.rot[0], -v.rot[1]]
 
       // --- background ---
       ctx.clearRect(0, 0, w, h)
       ctx.save()
-      const starDim = mixN(NIGHT.starDim, DAY.starDim, m)
       for (const s of starsRef.current) {
         const sx = s.x * w
         const sy = s.y * h
         if (Math.hypot(sx - cx, sy - cy) < R + 4) continue
         const tw = v.reducedMotion ? 0.55 : 0.45 + 0.35 * Math.sin((now / 1000) * s.speed + s.phase)
-        ctx.globalAlpha = tw * starDim
+        ctx.globalAlpha = tw * STAR_DIM
         ctx.fillStyle = '#cdd9ee'
         ctx.beginPath()
         ctx.arc(sx, sy, s.r, 0, Math.PI * 2)
@@ -429,12 +482,10 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.restore()
 
       // atmosphere glow
-      const atmo = mixRGB(NIGHT.atmo, DAY.atmo, m)
-      const atmoA = mixN(NIGHT.atmoA, DAY.atmoA, m)
       const glow = ctx.createRadialGradient(cx, cy, R * 0.95, cx, cy, R * 1.18)
-      glow.addColorStop(0, atmo.replace('rgb', 'rgba').replace(')', `,${atmoA.toFixed(3)})`))
-      glow.addColorStop(0.5, atmo.replace('rgb', 'rgba').replace(')', `,${(atmoA * 0.32).toFixed(3)})`))
-      glow.addColorStop(1, atmo.replace('rgb', 'rgba').replace(')', ',0)'))
+      glow.addColorStop(0, `rgba(${ATMO},${ATMO_A})`)
+      glow.addColorStop(0.5, `rgba(${ATMO},${ATMO_A * 0.32})`)
+      glow.addColorStop(1, `rgba(${ATMO},0)`)
       ctx.fillStyle = glow
       ctx.beginPath()
       ctx.arc(cx, cy, R * 1.18, 0, Math.PI * 2)
@@ -442,56 +493,82 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
 
       // ocean
       const ocean = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.3, R * 0.1, cx, cy, R)
-      ocean.addColorStop(0, mixRGB(NIGHT.ocean0, DAY.ocean0, m))
-      ocean.addColorStop(1, mixRGB(NIGHT.ocean1, DAY.ocean1, m))
+      ocean.addColorStop(0, OCEAN_CENTER)
+      ocean.addColorStop(1, OCEAN_EDGE)
       ctx.fillStyle = ocean
       ctx.beginPath()
       ctx.arc(cx, cy, R, 0, Math.PI * 2)
       ctx.fill()
 
-      // graticule, land, borders
+      // graticule, land, coastline, borders
       ctx.beginPath()
       path(graticule)
-      ctx.strokeStyle = mixRGBA(NIGHT.graticule, DAY.graticule, m)
+      ctx.strokeStyle = GRATICULE_STROKE
       ctx.lineWidth = 1
       ctx.stroke()
 
       ctx.beginPath()
       path(countries)
-      ctx.fillStyle = mixRGB(NIGHT.land, DAY.land, m)
+      ctx.fillStyle = LAND_FILL
       ctx.fill()
 
       ctx.beginPath()
+      path(coastline)
+      ctx.strokeStyle = COAST_STROKE
+      ctx.lineWidth = 1
+      ctx.stroke()
+
+      ctx.beginPath()
       path(borders)
-      ctx.strokeStyle = mixRGBA(NIGHT.border, DAY.border, m)
+      ctx.strokeStyle = BORDER_STROKE
       ctx.lineWidth = 0.7
       ctx.stroke()
 
-      // drifting clouds (dimmed by the night shade drawn after them)
-      const cloudA = mixN(NIGHT.cloudA, DAY.cloudA, m)
+      // sun glint on the day side (soft specular highlight at the subsolar point)
+      if (geoDistance(sun.sub, viewCenter) < Math.PI / 2) {
+        const gp = projection(sun.sub)
+        if (gp) {
+          ctx.save()
+          ctx.beginPath()
+          ctx.arc(cx, cy, R, 0, Math.PI * 2)
+          ctx.clip()
+          const glint = ctx.createRadialGradient(gp[0], gp[1], 0, gp[0], gp[1], R * 0.55)
+          glint.addColorStop(0, 'rgba(255,255,240,0.26)')
+          glint.addColorStop(0.35, 'rgba(255,255,240,0.1)')
+          glint.addColorStop(1, 'rgba(255,255,240,0)')
+          ctx.fillStyle = glint
+          ctx.fillRect(gp[0] - R * 0.55, gp[1] - R * 0.55, R * 1.1, R * 1.1)
+          ctx.restore()
+        }
+      }
+
+      // drifting cumulus (shadow first, then the lit cloud slightly offset)
       for (const c of CLOUDS) {
         const lon = c.lon + (v.reducedMotion ? 0 : (now / 1000) * c.speed)
-        for (const [dl, dp, r] of c.puffs) {
-          const p: [number, number] = [lon + dl, c.lat + dp]
-          const dView = geoDistance(p, viewCenter)
-          if (dView > 1.45) continue
-          const xy = projection(p)
-          if (!xy) continue
-          const pr = R * ((r * Math.PI) / 180)
-          ctx.globalAlpha = cloudA * Math.cos(Math.min(dView, 1.45))
-          ctx.drawImage(cloudSprite, xy[0] - pr * 1.5, xy[1] - pr, pr * 3, pr * 2)
-        }
+        const p: [number, number] = [lon, c.lat]
+        const dView = geoDistance(p, viewCenter)
+        if (dView > 1.35) continue
+        const xy = projection(p)
+        if (!xy) continue
+        const cw = R * ((c.size * Math.PI) / 180)
+        const ch = cw * 0.6
+        const fade = Math.cos(Math.min(dView, 1.35))
+        const sprite = cloudSprites[c.variant]
+        ctx.globalAlpha = 0.2 * fade
+        ctx.drawImage(sprite.shade, xy[0] - cw / 2 + cw * 0.05, xy[1] - ch / 2 + cw * 0.07, cw, ch)
+        ctx.globalAlpha = 0.62 * fade
+        ctx.drawImage(sprite.lit, xy[0] - cw / 2, xy[1] - ch / 2, cw, ch)
       }
       ctx.globalAlpha = 1
 
-      // night side + soft terminator (real sun position)
-      const shadeA = mixN(NIGHT.shadeA, DAY.shadeA, m)
-      ctx.fillStyle = `rgba(4,10,24,${shadeA.toFixed(3)})`
-      for (const ring of sun.rings) {
-        ctx.beginPath()
-        path(ring)
-        ctx.fill()
-      }
+      // night side: per-pixel smooth terminator + warm twilight band
+      renderShade(sun.vec)
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(cx, cy, R, 0, Math.PI * 2)
+      ctx.clip()
+      ctx.drawImage(shadeCanvas, cx - R - 2, cy - R - 2, R * 2 + 4, R * 2 + 4)
+      ctx.restore()
 
       // city lights sparkle on the night side (from the airport DB)
       ctx.fillStyle = 'rgb(255,205,128)'
@@ -505,7 +582,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const xy = projection(p)
         if (!xy) continue
         const nd = Math.min(1, Math.max(0, (Math.PI / 2 + 0.06 - dAnti) / 0.3))
-        const a = nd * (rank === 0 ? 0.8 : 0.45) * Math.cos(Math.min(dView, 1.5))
+        const a = nd * (rank === 0 ? 0.9 : 0.55) * Math.cos(Math.min(dView, 1.5))
         if (a < 0.02) continue
         ctx.globalAlpha = a
         const s = (rank === 0 ? 2.2 : 1.4) * lightSize
@@ -516,7 +593,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       // limb (edge) shading for depth
       const limb = ctx.createRadialGradient(cx, cy, R * 0.85, cx, cy, R)
       limb.addColorStop(0, 'rgba(0,0,0,0)')
-      limb.addColorStop(1, `rgba(2,6,16,${mixN(NIGHT.limbA, DAY.limbA, m).toFixed(3)})`)
+      limb.addColorStop(1, `rgba(2,6,16,${LIMB_A})`)
       ctx.fillStyle = limb
       ctx.beginPath()
       ctx.arc(cx, cy, R, 0, Math.PI * 2)
@@ -562,9 +639,8 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           ctx.globalAlpha = 1
         }
 
-        // night: colored glow · day: dark halo so the gradient reads on a bright globe
-        strokeRuns(selected ? 8 : 5, (selected ? 0.28 : 0.15) * (1 - m))
-        strokeRuns(selected ? 7 : 4.5, (selected ? 0.5 : 0.35) * m, 'rgb(12,28,56)')
+        // dark halo keeps the gradient readable on the bright day side
+        strokeRuns(selected ? 7 : 4.5, selected ? 0.5 : 0.35, ARC_HALO)
         strokeRuns(selected ? 3 : 2, selected ? 1 : 0.85)
 
         // traveling comet — a faint pulse of motion along completed arcs

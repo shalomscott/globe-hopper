@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Earth, Eye, Moon, Pencil, Play, PlaneTakeoff, Send, Sun } from 'lucide-react'
+import { Earth, Eye, Pencil, Play, PlaneTakeoff, Send } from 'lucide-react'
 import { Globe, type GlobeHandle } from './components/Globe'
 import { FlightForm } from './components/FlightForm'
 import { FlightList } from './components/FlightList'
@@ -41,13 +41,6 @@ export default function App() {
   const [units, setUnits] = useState<'km' | 'mi'>(() =>
     localStorage.getItem('globe-hopper-units') === 'mi' ? 'mi' : 'km',
   )
-  // Globe theme: saved choice wins, otherwise follow the local time of day.
-  const [globeTheme, setGlobeTheme] = useState<'day' | 'night'>(() => {
-    const saved = localStorage.getItem('globe-hopper-theme')
-    if (saved === 'day' || saved === 'night') return saved
-    const hour = new Date().getHours()
-    return hour >= 7 && hour < 19 ? 'day' : 'night'
-  })
   const [toast, setToast] = useState('')
   // Mobile bottom sheet: shared trips open with the globe front and center.
   const [sheetOpen, setSheetOpen] = useState(
@@ -295,29 +288,8 @@ export default function App() {
       </aside>
 
       <main className="globe-wrap">
-        <Globe
-          ref={globeRef}
-          flights={flights}
-          selectedId={selectedId}
-          theme={globeTheme}
-          onSelect={setSelectedId}
-        />
+        <Globe ref={globeRef} flights={flights} selectedId={selectedId} onSelect={setSelectedId} />
         {trip.title && hasFlights && <div className="globe-title">{trip.title}</div>}
-        <button
-          type="button"
-          className="globe-theme-toggle"
-          onClick={() =>
-            setGlobeTheme((t) => {
-              const next = t === 'day' ? 'night' : 'day'
-              localStorage.setItem('globe-hopper-theme', next)
-              return next
-            })
-          }
-          title={globeTheme === 'day' ? 'Switch to night' : 'Switch to day'}
-          aria-label={globeTheme === 'day' ? 'Switch the globe to night' : 'Switch the globe to day'}
-        >
-          {globeTheme === 'day' ? <Moon size={16} /> : <Sun size={16} />}
-        </button>
       </main>
 
       <div className={`toast${toast ? ' visible' : ''}`} role="status" aria-live="polite">
