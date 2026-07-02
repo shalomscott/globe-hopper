@@ -5,7 +5,7 @@ Plot your flight itinerary on a beautiful interactive globe and share it with a 
 ## Features
 
 - **Interactive globe** — custom canvas renderer (d3-geo orthographic): drag to spin with inertia, scroll/pinch to zoom, idle auto-rotation, animated great-circle arcs with altitude lift, glowing airport markers, twinkling starfield.
-- **A living planet** — true-color continents from a cloud-free satellite texture (sandy Sahara, white Greenland), projected by a tiny WebGL shader at full device resolution and lit by the real sun: a smooth day/night terminator whose warm sunset band dissolves into a deep, dark night where city lights twinkle (derived from the airport database), plus a sun glint on the day-side ocean and crisp vector coastlines.
+- **A living planet** — stylized-atlas terrain in the spirit of a premium board game: climate-true color zones (sandy Sahara, deep-green Amazon, white ice caps) drawn from a designed palette, with hillshaded 3D relief so mountain ranges visibly sculpt the continents. A tiny WebGL shader renders it at full device resolution from two small textures (a smoothed climate tint + a heightmap, ~80 KB total). Lit by the real sun: a smooth day/night terminator whose warm sunset band dissolves into a deep, dark night where city lights twinkle (derived from the airport database), plus a sun glint on the day-side ocean and crisp vector coastlines.
 - **Effortless entry** — airport autocomplete over 5,300+ IATA airports (searchable by code, city, or name), chained legs (next origin prefills from last destination), automatic chronological ordering.
 - **Fly the trip** — a playback mode that flies a little plane along each leg while the camera follows.
 - **Trip stats** — total distance (km/mi toggle), time in the air, countries visited, plus "n nights in ..." stay chips between legs.
@@ -33,4 +33,4 @@ npm run build    # type-check + production build (static, deploy the dist/ folde
 
 - Airports: generated from [OurAirports](https://ourairports.com/data/) (public domain), with traveler-friendly city names merged from [OpenFlights](https://openflights.org/data.html).
 - World map: [world-atlas](https://github.com/topojson/world-atlas) 1:110m TopoJSON.
-- Earth texture: cloud-free day imagery from [three-globe](https://github.com/vasturiano/three-globe)'s examples (NASA-derived), downsampled to a 112 KB WebP.
+- Terrain: climate tint baked from [three-globe](https://github.com/vasturiano/three-globe)'s cloud-free day imagery (posterized to a designed palette, then smoothed) plus its elevation map for the hillshaded relief — ~80 KB of WebP in total.
