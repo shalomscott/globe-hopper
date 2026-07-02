@@ -690,6 +690,34 @@ input[type='time'] {
   text-overflow: ellipsis;
 }
 
+.globe-theme-toggle {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, transform 0.12s;
+  z-index: 3;
+}
+
+.globe-theme-toggle:hover {
+  color: var(--accent-origin);
+  border-color: var(--accent-origin);
+}
+
+.globe-theme-toggle:active {
+  transform: scale(0.92);
+}
+
 /* ---------- toast ---------- */
 
 .toast {
@@ -779,6 +807,16 @@ input[type='time'] {
   .globe-title {
     top: 14px;
     font-size: 13px;
+    left: 14px;
+    transform: none;
+    max-width: calc(100% - 76px);
+  }
+
+  .globe-theme-toggle {
+    top: 12px;
+    right: 12px;
+    width: 38px;
+    height: 38px;
   }
 
   .toast {

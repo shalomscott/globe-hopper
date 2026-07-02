@@ -5,6 +5,7 @@ Plot your flight itinerary on a beautiful interactive globe and share it with a 
 ## Features
 
 - **Interactive globe** — custom canvas renderer (d3-geo orthographic): drag to spin with inertia, scroll/pinch to zoom, idle auto-rotation, animated great-circle arcs with altitude lift, glowing airport markers, twinkling starfield.
+- **A living planet** — day and night looks (sun/moon toggle, defaults to your local time of day) that cross-fade into each other, a real day/night terminator computed from the sun's actual position, city lights glowing on the night side (derived from the airport database), and clouds drifting with the trade winds.
 - **Effortless entry** — airport autocomplete over 5,300+ IATA airports (searchable by code, city, or name), chained legs (next origin prefills from last destination), automatic chronological ordering.
 - **Fly the trip** — a playback mode that flies a little plane along each leg while the camera follows.
 - **Trip stats** — total distance (km/mi toggle), time in the air, countries visited, plus "n nights in ..." stay chips between legs.
