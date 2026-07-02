@@ -1,0 +1,33 @@
+# 🌍 Globe Hopper
+
+Plot your flight itinerary on a beautiful interactive globe and share it with a single link. Fully client-side — no backend, no accounts, no tracking. Your entire trip is encoded in the URL.
+
+## Features
+
+- **Interactive globe** — custom canvas renderer (d3-geo orthographic): drag to spin with inertia, scroll/pinch to zoom, idle auto-rotation, animated great-circle arcs with altitude lift, glowing airport markers, twinkling starfield.
+- **Effortless entry** — airport autocomplete over 5,300+ IATA airports (searchable by code, city, or name), chained legs (next origin prefills from last destination), automatic chronological ordering.
+- **Fly the trip** — a playback mode that flies a little plane along each leg while the camera follows.
+- **Trip stats** — total distance (km/mi toggle), time in the air, countries visited, plus "n nights in ..." stay chips between legs.
+- **Share with a link** — the whole itinerary is compactly encoded in the URL hash. Shared links open in a clean **read-only presentation mode** (no editing chrome); recipients can tap ✎ to make the trip their own.
+- Respects `prefers-reduced-motion`; trips also persist to localStorage.
+
+## URL format
+
+```
+#1/<title>/<FROM>.<TO>.<YYYYMMDD>.<HHMM>.<MINUTES>,.../v
+```
+
+Time and duration are optional; a trailing `/v` marks a read-only share link.
+
+## Development
+
+```sh
+npm install
+npm run dev      # local dev server
+npm run build    # type-check + production build (static, deploy the dist/ folder anywhere)
+```
+
+## Data
+
+- Airports: generated from [OurAirports](https://ourairports.com/data/) (public domain), with traveler-friendly city names merged from [OpenFlights](https://openflights.org/data.html).
+- World map: [world-atlas](https://github.com/topojson/world-atlas) 1:110m TopoJSON.
