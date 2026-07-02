@@ -122,23 +122,39 @@ void main() {
   float lon = atan(p.y, p.x);
   float lat = asin(clamp(p.z, -1.0, 1.0));
   vec2 tc = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
-  vec3 land = texture2D(uTex, tc).rgb;
+  vec3 tE = normalize(vec3(-p.y, p.x, 0.0));
+  vec3 tN = cross(p, tE);
+  // --- parallax: look the terrain up where the VIEW RAY meets the
+  // exaggerated elevation, so peaks genuinely shift as the globe turns.
+  // Anchored at sea level (offset ~ height), which keeps coastlines
+  // exactly where the vector layer draws them.
+  float cosLat = max(cos(lat), 0.2);
+  vec2 uvPerTangent = vec2(1.0 / (2.0 * PI * cosLat), -1.0 / PI);
+  vec2 viewT = vec2(dot(uForward, tE), dot(uForward, tN));
+  vec2 pdir = viewT / max(zz, 0.4) * 0.016 * uvPerTangent;
+  float hp = texture2D(uHeight, tc).r;
+  vec2 tcp = tc - pdir * hp;
+  hp = texture2D(uHeight, tcp).r;
+  tcp = tc - pdir * hp;
+  vec3 land = texture2D(uTex, tcp).rgb;
   // altitude accents: highlands go rocky, high peaks and ice sheets white
-  float e = texture2D(uHeight, tc).r;
+  float e = texture2D(uHeight, tcp).r;
   land = mix(land, ROCK, smoothstep(0.34, 0.70, e) * 0.45);
   land = mix(land, SNOW, smoothstep(0.60, 0.85, e));
   // hillshade: tilt the sphere normal by the height gradient and relight
   // from a fixed up-left studio light, so mountain ranges read as relief
-  float hx = texture2D(uHeight, tc + vec2(HTEXEL.x, 0.0)).r
-           - texture2D(uHeight, tc - vec2(HTEXEL.x, 0.0)).r;
-  float hy = texture2D(uHeight, tc + vec2(0.0, HTEXEL.y)).r
-           - texture2D(uHeight, tc - vec2(0.0, HTEXEL.y)).r;
-  vec3 tE = normalize(vec3(-p.y, p.x, 0.0));
-  vec3 tN = cross(p, tE);
-  vec3 nrm = normalize(p - (tE * hx - tN * hy) * 6.0);
+  float hx = texture2D(uHeight, tcp + vec2(HTEXEL.x, 0.0)).r
+           - texture2D(uHeight, tcp - vec2(HTEXEL.x, 0.0)).r;
+  float hy = texture2D(uHeight, tcp + vec2(0.0, HTEXEL.y)).r
+           - texture2D(uHeight, tcp - vec2(0.0, HTEXEL.y)).r;
+  vec3 nrm = normalize(p - (tE * hx - tN * hy) * 9.0);
   vec3 lightDir = normalize(-0.38 * uEast + 0.5 * uNorth + 0.78 * uForward);
   float relief = dot(nrm, lightDir) - dot(p, lightDir);
-  land *= clamp(1.0 + relief * 2.0, 0.68, 1.22);
+  land *= clamp(1.0 + relief * 2.4, 0.58, 1.3);
+  // occlusion: valleys sink into shadow, ridgelines catch the light
+  // (unsharp mask of elevation via a blurred mip of the heightmap)
+  float eBlur = texture2D(uHeight, tcp, 3.5).r;
+  land *= 1.0 + clamp((e - eBlur) * 1.6, -0.22, 0.26);
   float m = texture2D(uMask, tc).r;
   // ocean: radial gradient with an upper-left highlight, like the 2D one
   float od = length(vec2(uu, vv) - vec2(-0.25, 0.3));
