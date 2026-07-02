@@ -7,7 +7,7 @@ import {
   geoOrthographic,
   geoPath,
 } from 'd3-geo'
-import { feature, mesh } from 'topojson-client'
+import { feature, mesh, neighbors } from 'topojson-client'
 import worldData from 'world-atlas/countries-110m.json'
 import earthTintUrl from '../assets/earth-tint.webp'
 import { AIRPORTS } from '../data/airports'
@@ -31,6 +31,35 @@ const countries = feature(world, world.objects.countries) as any
 const borders = mesh(world, world.objects.countries, (a: any, b: any) => a !== b)
 const coastline = mesh(world, world.objects.countries, (a: any, b: any) => a === b)
 const graticule = geoGraticule10()
+
+// Classic-atlas country tinting: no two neighbors share a shade. Greedy-color
+// the adjacency graph (highest degree first); each class is a subtle
+// warm↔cool / light↔dark nudge applied to the climate tint in the shader.
+const TINT_CLASSES: Array<[number, number]> = [
+  [0, 0.9], // lighter
+  [0.9, 0], // warmer
+  [-0.9, 0], // cooler
+  [0, -0.9], // deeper
+  [0.6, -0.6], // warm-deep
+  [-0.6, 0.6], // cool-light
+]
+const countryTint: number[] = (() => {
+  const adj = neighbors(world.objects.countries.geometries) as number[][]
+  const cls = new Array<number>(adj.length).fill(-1)
+  const order = adj.map((_, i) => i).sort((a, b) => adj[b].length - adj[a].length)
+  for (const i of order) {
+    if (adj[i].length === 0) {
+      // islands can't clash — spread them across the palette by index
+      cls[i] = i % TINT_CLASSES.length
+      continue
+    }
+    const used = new Set(adj[i].map((n) => cls[n]))
+    let c = 0
+    while (used.has(c)) c++
+    cls[i] = c % TINT_CLASSES.length
+  }
+  return cls
+})()
 
 // Arc gradient: origin (warm amber) → destination (rose). Direction is also
 // carried by dot styling and motion, so color never works alone.
@@ -118,7 +147,13 @@ void main() {
   float lat = asin(clamp(p.z, -1.0, 1.0));
   vec2 tc = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
   vec3 land = texture2D(uTex, tc).rgb;
-  float m = texture2D(uMask, tc).r;
+  vec3 mk = texture2D(uMask, tc).rgb;
+  float m = mk.r;
+  // classic-atlas country tint: a subtle warm/cool + light/dark nudge per
+  // country (baked into the mask's G/B channels; neighbors never match)
+  float wc = mk.g - 0.502;
+  float ld = mk.b - 0.502;
+  land *= (1.0 + ld * 0.22) * vec3(1.0 + wc * 0.18, 1.0, 1.0 - wc * 0.16);
   // ocean: radial gradient with an upper-left highlight, like the 2D one
   float od = length(vec2(uu, vv) - vec2(-0.25, 0.3));
   vec3 ocean = mix(OCEAN_C, OCEAN_E, smoothstep(0.1, 1.3, od));
@@ -347,24 +382,33 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         }
-        // land mask (unit 1): the countries rasterized once to equirect —
-        // the shader shows texture inside it, styled ocean outside, so the
-        // vector coastlines stay the single source of truth for shorelines
+        // land mask (unit 1): the countries rasterized once to equirect.
+        // R carries the land mask (the shader shows texture inside it, styled
+        // ocean outside, so vector coastlines stay the single source of truth
+        // for shorelines); G/B carry each country's atlas-tint class around a
+        // neutral 128, so mip blending at edges fades to "no shift".
         const MW = 2048
         const MH = 1024
         const maskCanvas = document.createElement('canvas')
         maskCanvas.width = MW
         maskCanvas.height = MH
         const mg = maskCanvas.getContext('2d')!
-        mg.fillStyle = '#000'
+        mg.fillStyle = 'rgb(0,128,128)'
         mg.fillRect(0, 0, MW, MH)
         const eq = geoEquirectangular()
           .scale(MW / (2 * Math.PI))
           .translate([MW / 2, MH / 2])
-        mg.fillStyle = '#fff'
-        mg.beginPath()
-        geoPath(eq, mg)(countries)
-        mg.fill()
+        const eqPath = geoPath(eq, mg)
+        countries.features.forEach((f: any, i: number) => {
+          const [wc, ld] = TINT_CLASSES[countryTint[i]]
+          mg.fillStyle = `rgb(255,${Math.round(128 + wc * 100)},${Math.round(128 + ld * 100)})`
+          mg.strokeStyle = mg.fillStyle
+          mg.lineWidth = 1 // fill + stroke: no antialiased seams between fills
+          mg.beginPath()
+          eqPath(f)
+          mg.fill()
+          mg.stroke()
+        })
         makeTex(1)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskCanvas)
         gl.generateMipmap(gl.TEXTURE_2D)
