@@ -93,6 +93,7 @@ const GLOBE_FRAG = `
 precision highp float;
 uniform vec2 uCenter;   // globe center, device px, GL orientation (y up)
 uniform float uR;       // globe radius, device px
+uniform float uDpr;     // device pixels per CSS pixel
 uniform vec3 uEast;
 uniform vec3 uNorth;
 uniform vec3 uForward;
@@ -153,11 +154,16 @@ void main() {
   vec3 nrm = normalize(p - (tE * hx - tN * hy) * 4.5);
   vec3 lightDir = normalize(-0.3 * uEast + 0.4 * uNorth + 0.87 * uForward);
   float relief = dot(nrm, lightDir) - dot(p, lightDir);
-  land *= clamp(1.0 + relief * 1.9, 0.78, 1.18);
+  // fade relief as zoom outruns the heightmap's native resolution —
+  // shading a magnified bilinear surface reads as puffy emboss, not rock
+  float texelPx = uR / uDpr * (2.0 * PI / 2048.0); // CSS px per height texel
+  float detail = clamp(1.6 / texelPx, 0.4, 1.0);
+  land *= clamp(1.0 + relief * 1.9 * detail, 0.78, 1.18);
   // occlusion: valleys sink gently, ridgelines catch a little extra light
-  // (unsharp mask of elevation via a blurred mip of the heightmap)
+  // (unsharp mask of elevation via a blurred mip of the heightmap); its
+  // halo width is fixed in texels, so it fades fastest with magnification
   float eBlur = texture2D(uHeight, tcp, 3.5).r;
-  land *= 1.0 + clamp((e - eBlur) * 0.9, -0.10, 0.13);
+  land *= 1.0 + clamp((e - eBlur) * 0.9, -0.10, 0.13) * detail * detail;
   float m = texture2D(uMask, tc).r;
   // ocean: radial gradient with an upper-left highlight, like the 2D one
   float od = length(vec2(uu, vv) - vec2(-0.25, 0.3));
@@ -376,7 +382,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const aPos = gl.getAttribLocation(prog, 'aPos')
         gl.enableVertexAttribArray(aPos)
         gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
-        for (const name of ['uCenter', 'uR', 'uEast', 'uNorth', 'uForward', 'uSun', 'uTex', 'uMask', 'uHeight']) {
+        for (const name of ['uCenter', 'uR', 'uDpr', 'uEast', 'uNorth', 'uForward', 'uSun', 'uTex', 'uMask', 'uHeight']) {
           glLoc[name] = gl.getUniformLocation(prog, name)
         }
         const makeTex = (unit: number) => {
@@ -656,6 +662,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const sinL = Math.sin(lam0)
         gl.uniform2f(glLoc.uCenter, cx * dpr, glCanvas.height - cy * dpr)
         gl.uniform1f(glLoc.uR, R * dpr)
+        gl.uniform1f(glLoc.uDpr, dpr)
         gl.uniform3f(glLoc.uEast, -sinL, cosL, 0)
         gl.uniform3f(glLoc.uNorth, -sinP * cosL, -sinP * sinL, cosP)
         gl.uniform3f(glLoc.uForward, cosP * cosL, cosP * sinL, sinP)
