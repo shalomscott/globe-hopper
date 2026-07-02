@@ -9,7 +9,6 @@ import {
 } from 'd3-geo'
 import { feature, mesh } from 'topojson-client'
 import worldData from 'world-atlas/countries-110m.json'
-import earthHeightUrl from '../assets/earth-height.webp'
 import earthTintUrl from '../assets/earth-tint.webp'
 import { AIRPORTS } from '../data/airports'
 import { antisolarPoint, subsolarPoint } from '../lib/sun'
@@ -55,7 +54,10 @@ const OCEAN_CENTER = 'rgb(64,152,222)'
 const OCEAN_EDGE = 'rgb(24,82,150)'
 const LAND_FILL = 'rgb(139,190,108)'
 const COAST_STROKE = 'rgba(12,45,85,0.42)'
-const BORDER_STROKE = 'rgba(255,255,255,0.3)'
+// Country borders are a first-class feature (it's a flight app): a soft dark
+// underlay plus a crisp light core, so they read over sand and forest alike.
+const BORDER_UNDER = 'rgba(18,44,38,0.35)'
+const BORDER_STROKE = 'rgba(255,255,255,0.62)'
 const GRATICULE_STROKE = 'rgba(255,255,255,0.07)'
 const ATMO = [125, 211, 252]
 const ATMO_A = 0.36
@@ -64,9 +66,8 @@ const STAR_DIM = 0.75
 const ARC_HALO = 'rgb(12,28,56)'
 
 // Stylized-atlas land: a climate tint (satellite imagery posterized to a
-// small designed palette, then smoothed) plus a grayscale heightmap. The
-// shader colors terrain from the tint, whitens peaks, and hillshades the
-// relief — smooth designed color at any zoom, never photographic blur.
+// small designed palette, then smoothed) — smooth designed color at any
+// zoom, never photographic blur.
 const loadImage = (src: string) => {
   const holder: { img: HTMLImageElement | null } = { img: null }
   const img = new Image()
@@ -77,37 +78,30 @@ const loadImage = (src: string) => {
   return holder
 }
 const tintImage = loadImage(earthTintUrl)
-const heightImage = loadImage(earthHeightUrl)
 
 const GLOBE_VERT = `
 attribute vec2 aPos;
 void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
 `
 
-// The daylit planet surface: ocean gradient, stylized terrain (climate tint
-// + altitude accents + hillshaded relief, gated by a land mask so the vector
-// coastlines stay authoritative) and a day-side ocean glint. Night darkening
-// happens in a 2D overlay above the vector strokes, so graticule and borders
-// sink into the dark too.
+// The daylit planet surface: ocean gradient, flat climate-tinted land (gated
+// by a land mask so the vector coastlines stay authoritative) and a day-side
+// ocean glint. Night darkening happens in a 2D overlay above the vector
+// strokes, so graticule and borders sink into the dark too.
 const GLOBE_FRAG = `
 precision highp float;
 uniform vec2 uCenter;   // globe center, device px, GL orientation (y up)
 uniform float uR;       // globe radius, device px
-uniform float uDpr;     // device pixels per CSS pixel
 uniform vec3 uEast;
 uniform vec3 uNorth;
 uniform vec3 uForward;
 uniform vec3 uSun;
 uniform sampler2D uTex;    // climate tint
 uniform sampler2D uMask;   // land polygons
-uniform sampler2D uHeight; // elevation
 
 const float PI = 3.14159265358979;
 const vec3 OCEAN_C = vec3(0.251, 0.596, 0.871);
 const vec3 OCEAN_E = vec3(0.094, 0.322, 0.588);
-const vec3 ROCK = vec3(0.60, 0.57, 0.52);
-const vec3 SNOW = vec3(0.94, 0.96, 0.97);
-const vec2 HTEXEL = vec2(1.0 / 2048.0, 1.0 / 1024.0);
 
 void main() {
   float uu = (gl_FragCoord.x - uCenter.x) / uR;
@@ -123,47 +117,7 @@ void main() {
   float lon = atan(p.y, p.x);
   float lat = asin(clamp(p.z, -1.0, 1.0));
   vec2 tc = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
-  vec3 tE = normalize(vec3(-p.y, p.x, 0.0));
-  vec3 tN = cross(p, tE);
-  // --- parallax: look the terrain up where the VIEW RAY meets the
-  // exaggerated elevation, so peaks genuinely shift as the globe turns.
-  // Anchored at sea level (offset ~ height), which keeps coastlines
-  // exactly where the vector layer draws them.
-  float cosLat = max(cos(lat), 0.2);
-  vec2 uvPerTangent = vec2(1.0 / (2.0 * PI * cosLat), -1.0 / PI);
-  vec2 viewT = vec2(dot(uForward, tE), dot(uForward, tN));
-  vec2 pdir = viewT / max(zz, 0.4) * 0.009 * uvPerTangent;
-  float hp = texture2D(uHeight, tc).r;
-  vec2 tcp = tc - pdir * hp;
-  hp = texture2D(uHeight, tcp).r;
-  tcp = tc - pdir * hp;
-  hp = texture2D(uHeight, tcp).r;
-  tcp = tc - pdir * hp;
-  vec3 land = texture2D(uTex, tcp).rgb;
-  // altitude accents: highlands go rocky, high peaks and ice sheets white
-  float e = texture2D(uHeight, tcp).r;
-  land = mix(land, ROCK, smoothstep(0.34, 0.70, e) * 0.45);
-  land = mix(land, SNOW, smoothstep(0.60, 0.85, e));
-  // hillshade: tilt the sphere normal by the height gradient and relight
-  // from a fixed, mostly-frontal studio light; a wide gradient stencil and
-  // gentle gain keep slopes in the midtones at every angle and zoom
-  float hx = texture2D(uHeight, tcp + vec2(HTEXEL.x * 1.5, 0.0)).r
-           - texture2D(uHeight, tcp - vec2(HTEXEL.x * 1.5, 0.0)).r;
-  float hy = texture2D(uHeight, tcp + vec2(0.0, HTEXEL.y * 1.5)).r
-           - texture2D(uHeight, tcp - vec2(0.0, HTEXEL.y * 1.5)).r;
-  vec3 nrm = normalize(p - (tE * hx - tN * hy) * 4.5);
-  vec3 lightDir = normalize(-0.3 * uEast + 0.4 * uNorth + 0.87 * uForward);
-  float relief = dot(nrm, lightDir) - dot(p, lightDir);
-  // fade relief as zoom outruns the heightmap's native resolution —
-  // shading a magnified bilinear surface reads as puffy emboss, not rock
-  float texelPx = uR / uDpr * (2.0 * PI / 2048.0); // CSS px per height texel
-  float detail = clamp(1.6 / texelPx, 0.4, 1.0);
-  land *= clamp(1.0 + relief * 1.9 * detail, 0.78, 1.18);
-  // occlusion: valleys sink gently, ridgelines catch a little extra light
-  // (unsharp mask of elevation via a blurred mip of the heightmap); its
-  // halo width is fixed in texels, so it fades fastest with magnification
-  float eBlur = texture2D(uHeight, tcp, 3.5).r;
-  land *= 1.0 + clamp((e - eBlur) * 0.9, -0.10, 0.13) * detail * detail;
+  vec3 land = texture2D(uTex, tc).rgb;
   float m = texture2D(uMask, tc).r;
   // ocean: radial gradient with an upper-left highlight, like the 2D one
   float od = length(vec2(uu, vv) - vec2(-0.25, 0.3));
@@ -382,7 +336,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const aPos = gl.getAttribLocation(prog, 'aPos')
         gl.enableVertexAttribArray(aPos)
         gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
-        for (const name of ['uCenter', 'uR', 'uDpr', 'uEast', 'uNorth', 'uForward', 'uSun', 'uTex', 'uMask', 'uHeight']) {
+        for (const name of ['uCenter', 'uR', 'uEast', 'uNorth', 'uForward', 'uSun', 'uTex', 'uMask']) {
           glLoc[name] = gl.getUniformLocation(prog, name)
         }
         const makeTex = (unit: number) => {
@@ -414,28 +368,22 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         makeTex(1)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskCanvas)
         gl.generateMipmap(gl.TEXTURE_2D)
-        // climate tint (unit 0): flat land-green until the image arrives;
-        // heightmap (unit 2): sea level, so no relief until it arrives
-        const placeholder = (unit: number, rgba: [number, number, number, number]) => {
-          makeTex(unit)
-          gl.texImage2D(
-            gl.TEXTURE_2D,
-            0,
-            gl.RGBA,
-            1,
-            1,
-            0,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            new Uint8Array(rgba),
-          )
-          gl.generateMipmap(gl.TEXTURE_2D)
-        }
-        placeholder(0, [132, 182, 102, 255])
-        placeholder(2, [0, 0, 0, 255])
+        // climate tint (unit 0): flat land-green until the image arrives
+        makeTex(0)
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          1,
+          1,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          new Uint8Array([132, 182, 102, 255]),
+        )
+        gl.generateMipmap(gl.TEXTURE_2D)
         gl.uniform1i(glLoc.uTex, 0)
         gl.uniform1i(glLoc.uMask, 1)
-        gl.uniform1i(glLoc.uHeight, 2)
         gl.disable(gl.BLEND)
         gl.disable(gl.DEPTH_TEST)
       }
@@ -643,14 +591,11 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.arc(cx, cy, R * 1.18, 0, Math.PI * 2)
       ctx.fill()
 
-      // planet surface: GPU pass (stylized terrain, ocean, glint)
+      // planet surface: GPU pass (climate-tinted land, ocean, glint)
       if (gl && glProgram) {
-        if (!texUploaded && tintImage.img && heightImage.img) {
+        if (!texUploaded && tintImage.img) {
           gl.activeTexture(gl.TEXTURE0)
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tintImage.img)
-          gl.generateMipmap(gl.TEXTURE_2D)
-          gl.activeTexture(gl.TEXTURE2)
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, heightImage.img)
           gl.generateMipmap(gl.TEXTURE_2D)
           texUploaded = true
         }
@@ -662,7 +607,6 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const sinL = Math.sin(lam0)
         gl.uniform2f(glLoc.uCenter, cx * dpr, glCanvas.height - cy * dpr)
         gl.uniform1f(glLoc.uR, R * dpr)
-        gl.uniform1f(glLoc.uDpr, dpr)
         gl.uniform3f(glLoc.uEast, -sinL, cosL, 0)
         gl.uniform3f(glLoc.uNorth, -sinP * cosL, -sinP * sinL, cosP)
         gl.uniform3f(glLoc.uForward, cosP * cosL, cosP * sinL, sinP)
@@ -701,8 +645,12 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
 
       ctx.beginPath()
       path(borders)
+      ctx.lineJoin = 'round'
+      ctx.strokeStyle = BORDER_UNDER
+      ctx.lineWidth = 2.4
+      ctx.stroke()
       ctx.strokeStyle = BORDER_STROKE
-      ctx.lineWidth = 0.7
+      ctx.lineWidth = 0.9
       ctx.stroke()
 
       // night falls over surface and vectors alike
