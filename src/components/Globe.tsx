@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import {
   geoDistance,
+  geoEquirectangular,
   geoGraticule10,
   geoInterpolate,
   geoOrthographic,
@@ -8,6 +9,7 @@ import {
 } from 'd3-geo'
 import { feature, mesh } from 'topojson-client'
 import worldData from 'world-atlas/countries-110m.json'
+import earthTextureUrl from '../assets/earth-day.webp'
 import { AIRPORTS } from '../data/airports'
 import { antisolarPoint, subsolarPoint } from '../lib/sun'
 import type { ResolvedFlight } from '../types'
@@ -58,36 +60,80 @@ const ATMO = [125, 211, 252]
 const ATMO_A = 0.36
 const LIMB_A = 0.34
 const STAR_DIM = 0.75
-const NIGHT_MAX = 0.62 // deepest night darkening
 const ARC_HALO = 'rgb(12,28,56)'
+
+// True land colors come from a cloud-free summer earth texture, projected
+// onto the sphere by a WebGL shader at full device resolution. Loaded once,
+// module-wide; the shader also does the day/night terminator, sunset band
+// and ocean sun glint per device pixel.
+let earthTexImage: HTMLImageElement | null = null
+{
+  const img = new Image()
+  img.onload = () => {
+    earthTexImage = img
+  }
+  img.src = earthTextureUrl
+}
+
+const GLOBE_VERT = `
+attribute vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+`
+
+// The daylit planet surface: ocean gradient, textured land (via a land mask
+// so the vector coastlines stay authoritative) and a day-side ocean glint.
+// Night darkening happens in a 2D overlay above the vector strokes, so
+// graticule and borders sink into the dark too.
+const GLOBE_FRAG = `
+precision highp float;
+uniform vec2 uCenter;   // globe center, device px, GL orientation (y up)
+uniform float uR;       // globe radius, device px
+uniform vec3 uEast;
+uniform vec3 uNorth;
+uniform vec3 uForward;
+uniform vec3 uSun;
+uniform sampler2D uTex;
+uniform sampler2D uMask;
+
+const float PI = 3.14159265358979;
+const vec3 OCEAN_C = vec3(0.251, 0.596, 0.871);
+const vec3 OCEAN_E = vec3(0.094, 0.322, 0.588);
+
+void main() {
+  float uu = (gl_FragCoord.x - uCenter.x) / uR;
+  float vv = (gl_FragCoord.y - uCenter.y) / uR;
+  float r = length(vec2(uu, vv));
+  float alpha = 1.0 - smoothstep(1.0, 1.0 + 2.0 / uR, r);
+  if (alpha <= 0.0) { gl_FragColor = vec4(0.0); return; }
+  float lim = min(1.0, 1.0 / max(r, 1e-5));
+  float u2 = uu * lim;
+  float v2 = vv * lim;
+  float zz = sqrt(max(0.0, 1.0 - u2 * u2 - v2 * v2));
+  vec3 p = u2 * uEast + v2 * uNorth + zz * uForward;
+  float lon = atan(p.y, p.x);
+  float lat = asin(clamp(p.z, -1.0, 1.0));
+  vec2 tc = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
+  vec3 land = texture2D(uTex, tc).rgb;
+  // grade the satellite colors toward the app's vibrancy
+  float avg = (land.r + land.g + land.b) / 3.0;
+  land = clamp(vec3(avg) + (land - vec3(avg)) * 1.25 + 0.03, 0.0, 1.0);
+  float m = texture2D(uMask, tc).r;
+  // ocean: radial gradient with an upper-left highlight, like the 2D one
+  float od = length(vec2(uu, vv) - vec2(-0.25, 0.3));
+  vec3 ocean = mix(OCEAN_C, OCEAN_E, smoothstep(0.1, 1.3, od));
+  vec3 base = mix(ocean, land, m);
+  // sun glint on the day-side ocean
+  float d = dot(p, uSun);
+  base += vec3(1.0, 1.0, 0.94) * pow(max(d, 0.0), 14.0) * 0.22 * (1.0 - m);
+  gl_FragColor = vec4(base * alpha, alpha);
+}
+`
 
 // City lights on the night side, straight from the airport DB: every large
 // airport plus a thinned sample of scheduled mediums (~1,300 points).
 const CITY_LIGHTS: Array<[number, number, number]> = AIRPORTS.filter(
   (a, i) => a[6] === 0 || (a[6] === 1 && i % 3 === 0),
 ).map((a) => [a[5], a[4], a[6]])
-
-// Drifting cumulus clusters, one sprite stamp each.
-// Tropics drift east→west (trade winds), mid-latitudes west→east.
-interface Cloud {
-  lon: number
-  lat: number
-  speed: number
-  size: number // angular width, degrees
-  variant: number
-}
-const CLOUD_VARIANTS = 4
-const CLOUDS: Cloud[] = Array.from({ length: 20 }, () => {
-  const lat = (Math.asin(Math.random() * 1.7 - 0.85) * 180) / Math.PI
-  const zonal = Math.abs(lat) < 28 ? -1 : 1
-  return {
-    lon: Math.random() * 360 - 180,
-    lat,
-    speed: zonal * (0.03 + Math.random() * 0.06),
-    size: 8 + Math.random() * 10,
-    variant: Math.floor(Math.random() * CLOUD_VARIANTS),
-  }
-})
 
 interface ArcGeom {
   flight: ResolvedFlight
@@ -237,44 +283,6 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
     let raf = 0
     let lastFrame = performance.now()
 
-    // Cumulus sprites: a handful of pre-rendered puff clusters (lit + shadow
-    // pair per variant), stamped per cloud — structured clouds without
-    // per-frame gradient cost.
-    const cloudSprites: Array<{ lit: HTMLCanvasElement; shade: HTMLCanvasElement }> = []
-    for (let vi = 0; vi < CLOUD_VARIANTS; vi++) {
-      const lit = document.createElement('canvas')
-      lit.width = 160
-      lit.height = 96
-      const g = lit.getContext('2d')!
-      const puffCount = 7 + Math.floor(Math.random() * 5)
-      for (let i = 0; i < puffCount; i++) {
-        // cluster along a horizontal axis, bigger puffs in the middle,
-        // bottoms roughly aligned → classic flat-based cumulus
-        const t = i / (puffCount - 1)
-        const px = 24 + t * 112 + (Math.random() - 0.5) * 14
-        const mid = 1 - Math.abs(t - 0.5) * 2
-        const pr = 12 + mid * 16 + Math.random() * 8
-        const py = Math.min(62 - pr * 0.2, 30 + Math.random() * 22) + pr * 0.3
-        const pg = g.createRadialGradient(px, py - pr * 0.25, pr * 0.12, px, py, pr)
-        pg.addColorStop(0, 'rgba(255,255,255,0.85)')
-        pg.addColorStop(0.6, 'rgba(255,255,255,0.5)')
-        pg.addColorStop(1, 'rgba(255,255,255,0)')
-        g.fillStyle = pg
-        g.beginPath()
-        g.arc(px, py, pr, 0, Math.PI * 2)
-        g.fill()
-      }
-      const shade = document.createElement('canvas')
-      shade.width = lit.width
-      shade.height = lit.height
-      const sg = shade.getContext('2d')!
-      sg.drawImage(lit, 0, 0)
-      sg.globalCompositeOperation = 'source-in'
-      sg.fillStyle = 'rgb(15,45,90)'
-      sg.fillRect(0, 0, shade.width, shade.height)
-      cloudSprites.push({ lit, shade })
-    }
-
     // Sun position, refreshed once a minute: subsolar/antisolar points plus
     // the sun's unit vector for the per-pixel shading pass.
     let sunCache: {
@@ -299,9 +307,91 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       return sunCache
     }
 
-    // Low-res offscreen canvas for day/night shading: each pixel's angle to
-    // the sun is a dot product in view space, giving a perfectly smooth
-    // terminator (plus a warm twilight band) when scaled over the globe.
+    // WebGL planet surface: one fullscreen-triangle pass renders the ocean,
+    // textured land, day/night terminator, sunset band and glint at full
+    // device resolution, then gets composited under the 2D vector layers.
+    const glCanvas = document.createElement('canvas')
+    const gl = glCanvas.getContext('webgl', { premultipliedAlpha: true, antialias: false })
+    let glProgram: WebGLProgram | null = null
+    const glLoc: Record<string, WebGLUniformLocation | null> = {}
+    let texUploaded = false
+    if (gl) {
+      const compile = (type: number, src: string) => {
+        const s = gl.createShader(type)!
+        gl.shaderSource(s, src)
+        gl.compileShader(s)
+        return s
+      }
+      const prog = gl.createProgram()!
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, GLOBE_VERT))
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, GLOBE_FRAG))
+      gl.linkProgram(prog)
+      if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        glProgram = prog
+        gl.useProgram(prog)
+        const buf = gl.createBuffer()
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+        const aPos = gl.getAttribLocation(prog, 'aPos')
+        gl.enableVertexAttribArray(aPos)
+        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
+        for (const name of ['uCenter', 'uR', 'uEast', 'uNorth', 'uForward', 'uSun', 'uTex', 'uMask']) {
+          glLoc[name] = gl.getUniformLocation(prog, name)
+        }
+        const makeTex = (unit: number) => {
+          gl.activeTexture(gl.TEXTURE0 + unit)
+          gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+        }
+        // land mask (unit 1): the countries rasterized once to equirect —
+        // the shader shows texture inside it, styled ocean outside, so the
+        // vector coastlines stay the single source of truth for shorelines
+        const MW = 2048
+        const MH = 1024
+        const maskCanvas = document.createElement('canvas')
+        maskCanvas.width = MW
+        maskCanvas.height = MH
+        const mg = maskCanvas.getContext('2d')!
+        mg.fillStyle = '#000'
+        mg.fillRect(0, 0, MW, MH)
+        const eq = geoEquirectangular()
+          .scale(MW / (2 * Math.PI))
+          .translate([MW / 2, MH / 2])
+        mg.fillStyle = '#fff'
+        mg.beginPath()
+        geoPath(eq, mg)(countries)
+        mg.fill()
+        makeTex(1)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskCanvas)
+        gl.generateMipmap(gl.TEXTURE_2D)
+        // earth texture (unit 0): flat land-green until the image arrives
+        makeTex(0)
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          1,
+          1,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          new Uint8Array([132, 182, 102, 255]),
+        )
+        gl.generateMipmap(gl.TEXTURE_2D)
+        gl.uniform1i(glLoc.uTex, 0)
+        gl.uniform1i(glLoc.uMask, 1)
+        gl.disable(gl.BLEND)
+        gl.disable(gl.DEPTH_TEST)
+      }
+    }
+
+    // Night overlay: low-res per-pixel darkening drawn ABOVE the vector
+    // strokes so graticule and borders sink into the dark night too. Each
+    // pixel's angle to the sun is a dot product in view space; the warm
+    // sunset band is gated to dissolve into true night.
     const SHADE_S = 112
     const shadeCanvas = document.createElement('canvas')
     shadeCanvas.width = shadeCanvas.height = SHADE_S
@@ -337,21 +427,24 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           }
           const d =
             uu * se - vv2 * sn + (rr < 1 ? Math.sqrt(1 - rr) : 0) * sf // cos(angle to sun)
-          // night darkening: smoothstep across a ~18° twilight band
+          // night darkening: smoothstep across a ~18° twilight band,
+          // deep enough that only the city lights sparkle through
           let t = (d + 0.02) / 0.32
           t = t < 0 ? 0 : t > 1 ? 1 : t
-          const night = (1 - t * t * (3 - 2 * t)) * NIGHT_MAX
-          // warm sunset glow hugging the day side of the terminator
-          const band = 1 - Math.abs(d - 0.07) / 0.14
-          const warm = band > 0 ? band * band * 0.16 : 0
+          const night = (1 - t * t * (3 - 2 * t)) * 0.9
+          // warm sunset band, gated so it dissolves into true night
+          const band = 1 - Math.abs(d - 0.08) / 0.13
+          let gate = (d + 0.01) / 0.09
+          gate = gate < 0 ? 0 : gate > 1 ? 1 : gate
+          const warm = band > 0 ? band * band * 0.17 * gate : 0
           const a = night + warm
           if (a < 0.004) {
             data[k + 3] = 0
             continue
           }
-          data[k] = (6 * night + 255 * warm) / a
-          data[k + 1] = (12 * night + 132 * warm) / a
-          data[k + 2] = (30 * night + 70 * warm) / a
+          data[k] = (3 * night + 255 * warm) / a
+          data[k + 1] = (7 * night + 132 * warm) / a
+          data[k + 2] = (18 * night + 70 * warm) / a
           data[k + 3] = Math.min(255, a * 255)
         }
       }
@@ -366,15 +459,21 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       speed: Math.random() * 1.2 + 0.4,
     }))
 
+    let dpr = 1
     const resize = () => {
       w = container.clientWidth
       h = container.clientHeight
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      dpr = Math.min(window.devicePixelRatio || 1, 2)
       canvas.width = Math.round(w * dpr)
       canvas.height = Math.round(h * dpr)
       canvas.style.width = `${w}px`
       canvas.style.height = `${h}px`
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      if (gl && glProgram) {
+        glCanvas.width = canvas.width
+        glCanvas.height = canvas.height
+        gl.viewport(0, 0, glCanvas.width, glCanvas.height)
+      }
     }
     resize()
     const ro = new ResizeObserver(resize)
@@ -491,26 +590,51 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.arc(cx, cy, R * 1.18, 0, Math.PI * 2)
       ctx.fill()
 
-      // ocean
-      const ocean = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.3, R * 0.1, cx, cy, R)
-      ocean.addColorStop(0, OCEAN_CENTER)
-      ocean.addColorStop(1, OCEAN_EDGE)
-      ctx.fillStyle = ocean
-      ctx.beginPath()
-      ctx.arc(cx, cy, R, 0, Math.PI * 2)
-      ctx.fill()
+      // planet surface: GPU pass (texture, terminator, sunset band, glint)
+      if (gl && glProgram) {
+        if (!texUploaded && earthTexImage) {
+          gl.activeTexture(gl.TEXTURE0)
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, earthTexImage)
+          gl.generateMipmap(gl.TEXTURE_2D)
+          texUploaded = true
+        }
+        const lam0 = (-v.rot[0] * Math.PI) / 180
+        const phi0 = (-v.rot[1] * Math.PI) / 180
+        const cosP = Math.cos(phi0)
+        const sinP = Math.sin(phi0)
+        const cosL = Math.cos(lam0)
+        const sinL = Math.sin(lam0)
+        gl.uniform2f(glLoc.uCenter, cx * dpr, glCanvas.height - cy * dpr)
+        gl.uniform1f(glLoc.uR, R * dpr)
+        gl.uniform3f(glLoc.uEast, -sinL, cosL, 0)
+        gl.uniform3f(glLoc.uNorth, -sinP * cosL, -sinP * sinL, cosP)
+        gl.uniform3f(glLoc.uForward, cosP * cosL, cosP * sinL, sinP)
+        gl.uniform3f(glLoc.uSun, sun.vec[0], sun.vec[1], sun.vec[2])
+        gl.clearColor(0, 0, 0, 0)
+        gl.clear(gl.COLOR_BUFFER_BIT)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        ctx.drawImage(glCanvas, 0, 0, w, h)
+      } else {
+        // no WebGL: flat stylized globe (no texture or night shading)
+        const ocean = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.3, R * 0.1, cx, cy, R)
+        ocean.addColorStop(0, OCEAN_CENTER)
+        ocean.addColorStop(1, OCEAN_EDGE)
+        ctx.fillStyle = ocean
+        ctx.beginPath()
+        ctx.arc(cx, cy, R, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.beginPath()
+        path(countries)
+        ctx.fillStyle = LAND_FILL
+        ctx.fill()
+      }
 
-      // graticule, land, coastline, borders
+      // graticule, coastline, borders — crisp vectors above the surface
       ctx.beginPath()
       path(graticule)
       ctx.strokeStyle = GRATICULE_STROKE
       ctx.lineWidth = 1
       ctx.stroke()
-
-      ctx.beginPath()
-      path(countries)
-      ctx.fillStyle = LAND_FILL
-      ctx.fill()
 
       ctx.beginPath()
       path(coastline)
@@ -524,44 +648,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.lineWidth = 0.7
       ctx.stroke()
 
-      // sun glint on the day side (soft specular highlight at the subsolar point)
-      if (geoDistance(sun.sub, viewCenter) < Math.PI / 2) {
-        const gp = projection(sun.sub)
-        if (gp) {
-          ctx.save()
-          ctx.beginPath()
-          ctx.arc(cx, cy, R, 0, Math.PI * 2)
-          ctx.clip()
-          const glint = ctx.createRadialGradient(gp[0], gp[1], 0, gp[0], gp[1], R * 0.55)
-          glint.addColorStop(0, 'rgba(255,255,240,0.26)')
-          glint.addColorStop(0.35, 'rgba(255,255,240,0.1)')
-          glint.addColorStop(1, 'rgba(255,255,240,0)')
-          ctx.fillStyle = glint
-          ctx.fillRect(gp[0] - R * 0.55, gp[1] - R * 0.55, R * 1.1, R * 1.1)
-          ctx.restore()
-        }
-      }
-
-      // drifting cumulus (shadow first, then the lit cloud slightly offset)
-      for (const c of CLOUDS) {
-        const lon = c.lon + (v.reducedMotion ? 0 : (now / 1000) * c.speed)
-        const p: [number, number] = [lon, c.lat]
-        const dView = geoDistance(p, viewCenter)
-        if (dView > 1.35) continue
-        const xy = projection(p)
-        if (!xy) continue
-        const cw = R * ((c.size * Math.PI) / 180)
-        const ch = cw * 0.6
-        const fade = Math.cos(Math.min(dView, 1.35))
-        const sprite = cloudSprites[c.variant]
-        ctx.globalAlpha = 0.2 * fade
-        ctx.drawImage(sprite.shade, xy[0] - cw / 2 + cw * 0.05, xy[1] - ch / 2 + cw * 0.07, cw, ch)
-        ctx.globalAlpha = 0.62 * fade
-        ctx.drawImage(sprite.lit, xy[0] - cw / 2, xy[1] - ch / 2, cw, ch)
-      }
-      ctx.globalAlpha = 1
-
-      // night side: per-pixel smooth terminator + warm twilight band
+      // night falls over surface and vectors alike
       renderShade(sun.vec)
       ctx.save()
       ctx.beginPath()
@@ -570,10 +657,12 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.drawImage(shadeCanvas, cx - R - 2, cy - R - 2, R * 2 + 4, R * 2 + 4)
       ctx.restore()
 
-      // city lights sparkle on the night side (from the airport DB)
-      ctx.fillStyle = 'rgb(255,205,128)'
+      // city lights sparkle on the night side (from the airport DB),
+      // each with its own slow twinkle
+      ctx.fillStyle = 'rgb(255,214,140)'
       const lightSize = Math.sqrt(v.zoom)
-      for (const [llon, llat, rank] of CITY_LIGHTS) {
+      for (let li = 0; li < CITY_LIGHTS.length; li++) {
+        const [llon, llat, rank] = CITY_LIGHTS[li]
         const p: [number, number] = [llon, llat]
         const dAnti = geoDistance(p, sun.anti)
         if (dAnti > 1.63) continue // day side
@@ -582,7 +671,10 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const xy = projection(p)
         if (!xy) continue
         const nd = Math.min(1, Math.max(0, (Math.PI / 2 + 0.06 - dAnti) / 0.3))
-        const a = nd * (rank === 0 ? 0.9 : 0.55) * Math.cos(Math.min(dView, 1.5))
+        const twinkle = v.reducedMotion
+          ? 1
+          : 0.8 + 0.2 * Math.sin(now * 0.0011 * (1 + (li % 7) * 0.3) + li * 1.7)
+        const a = nd * (rank === 0 ? 1 : 0.65) * twinkle * Math.cos(Math.min(dView, 1.5))
         if (a < 0.02) continue
         ctx.globalAlpha = a
         const s = (rank === 0 ? 2.2 : 1.4) * lightSize

@@ -5,7 +5,7 @@ Plot your flight itinerary on a beautiful interactive globe and share it with a 
 ## Features
 
 - **Interactive globe** — custom canvas renderer (d3-geo orthographic): drag to spin with inertia, scroll/pinch to zoom, idle auto-rotation, animated great-circle arcs with altitude lift, glowing airport markers, twinkling starfield.
-- **A living planet** — the globe is lit by the real sun: a per-pixel day/night terminator with a warm sunset band computed from the sun's actual position, city lights glowing on the night side (derived from the airport database), a sun glint on the day-side ocean, crisp coastlines, and cumulus clouds drifting with the trade winds.
+- **A living planet** — true-color continents from a cloud-free satellite texture (sandy Sahara, white Greenland), projected by a tiny WebGL shader at full device resolution and lit by the real sun: a smooth day/night terminator whose warm sunset band dissolves into a deep, dark night where city lights twinkle (derived from the airport database), plus a sun glint on the day-side ocean and crisp vector coastlines.
 - **Effortless entry** — airport autocomplete over 5,300+ IATA airports (searchable by code, city, or name), chained legs (next origin prefills from last destination), automatic chronological ordering.
 - **Fly the trip** — a playback mode that flies a little plane along each leg while the camera follows.
 - **Trip stats** — total distance (km/mi toggle), time in the air, countries visited, plus "n nights in ..." stay chips between legs.
@@ -33,3 +33,4 @@ npm run build    # type-check + production build (static, deploy the dist/ folde
 
 - Airports: generated from [OurAirports](https://ourairports.com/data/) (public domain), with traveler-friendly city names merged from [OpenFlights](https://openflights.org/data.html).
 - World map: [world-atlas](https://github.com/topojson/world-atlas) 1:110m TopoJSON.
+- Earth texture: cloud-free day imagery from [three-globe](https://github.com/vasturiano/three-globe)'s examples (NASA-derived), downsampled to a 112 KB WebP.
