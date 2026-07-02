@@ -131,9 +131,11 @@ void main() {
   float cosLat = max(cos(lat), 0.2);
   vec2 uvPerTangent = vec2(1.0 / (2.0 * PI * cosLat), -1.0 / PI);
   vec2 viewT = vec2(dot(uForward, tE), dot(uForward, tN));
-  vec2 pdir = viewT / max(zz, 0.4) * 0.016 * uvPerTangent;
+  vec2 pdir = viewT / max(zz, 0.4) * 0.009 * uvPerTangent;
   float hp = texture2D(uHeight, tc).r;
   vec2 tcp = tc - pdir * hp;
+  hp = texture2D(uHeight, tcp).r;
+  tcp = tc - pdir * hp;
   hp = texture2D(uHeight, tcp).r;
   tcp = tc - pdir * hp;
   vec3 land = texture2D(uTex, tcp).rgb;
@@ -142,19 +144,20 @@ void main() {
   land = mix(land, ROCK, smoothstep(0.34, 0.70, e) * 0.45);
   land = mix(land, SNOW, smoothstep(0.60, 0.85, e));
   // hillshade: tilt the sphere normal by the height gradient and relight
-  // from a fixed up-left studio light, so mountain ranges read as relief
-  float hx = texture2D(uHeight, tcp + vec2(HTEXEL.x, 0.0)).r
-           - texture2D(uHeight, tcp - vec2(HTEXEL.x, 0.0)).r;
-  float hy = texture2D(uHeight, tcp + vec2(0.0, HTEXEL.y)).r
-           - texture2D(uHeight, tcp - vec2(0.0, HTEXEL.y)).r;
-  vec3 nrm = normalize(p - (tE * hx - tN * hy) * 9.0);
-  vec3 lightDir = normalize(-0.38 * uEast + 0.5 * uNorth + 0.78 * uForward);
+  // from a fixed, mostly-frontal studio light; a wide gradient stencil and
+  // gentle gain keep slopes in the midtones at every angle and zoom
+  float hx = texture2D(uHeight, tcp + vec2(HTEXEL.x * 1.5, 0.0)).r
+           - texture2D(uHeight, tcp - vec2(HTEXEL.x * 1.5, 0.0)).r;
+  float hy = texture2D(uHeight, tcp + vec2(0.0, HTEXEL.y * 1.5)).r
+           - texture2D(uHeight, tcp - vec2(0.0, HTEXEL.y * 1.5)).r;
+  vec3 nrm = normalize(p - (tE * hx - tN * hy) * 4.5);
+  vec3 lightDir = normalize(-0.3 * uEast + 0.4 * uNorth + 0.87 * uForward);
   float relief = dot(nrm, lightDir) - dot(p, lightDir);
-  land *= clamp(1.0 + relief * 2.4, 0.58, 1.3);
-  // occlusion: valleys sink into shadow, ridgelines catch the light
+  land *= clamp(1.0 + relief * 1.9, 0.78, 1.18);
+  // occlusion: valleys sink gently, ridgelines catch a little extra light
   // (unsharp mask of elevation via a blurred mip of the heightmap)
   float eBlur = texture2D(uHeight, tcp, 3.5).r;
-  land *= 1.0 + clamp((e - eBlur) * 1.6, -0.22, 0.26);
+  land *= 1.0 + clamp((e - eBlur) * 0.9, -0.10, 0.13);
   float m = texture2D(uMask, tc).r;
   // ocean: radial gradient with an upper-left highlight, like the 2D one
   float od = length(vec2(uu, vv) - vec2(-0.25, 0.3));
