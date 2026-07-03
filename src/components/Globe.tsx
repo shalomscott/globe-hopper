@@ -61,10 +61,14 @@ const countryTint: number[] = (() => {
   return cls
 })()
 
-// Arc gradient: origin (warm amber) → destination (rose). Direction is also
-// carried by dot styling and motion, so color never works alone.
-const ORIGIN_RGB = [255, 209, 102] as const
-const DEST_RGB = [255, 93, 115] as const
+// Arc gradient: near-white ice at the origin into sky-cyan (the atmosphere's
+// own hue) at the destination — luminance keeps it apart from the ocean blue
+// underneath. Departure keeps a single amber dot (the UI accent); direction
+// is also carried by dot styling and motion, so color never works alone.
+const ORIGIN_RGB = [240, 250, 255] as const
+const DEST_RGB = [56, 189, 248] as const
+const ORIGIN_DOT = '#ffd166'
+const DEST_DOT = '#38bdf8'
 const ARC_SAMPLES = 80
 const ARC_COLORS = Array.from({ length: ARC_SAMPLES + 1 }, (_, i) => {
   const t = i / ARC_SAMPLES
@@ -82,17 +86,16 @@ const LABEL_BG = 'rgba(9,16,31,0.78)'
 const OCEAN_CENTER = 'rgb(64,152,222)'
 const OCEAN_EDGE = 'rgb(24,82,150)'
 const LAND_FILL = 'rgb(139,190,108)'
-const COAST_STROKE = 'rgba(12,45,85,0.42)'
-// Country borders are a first-class feature (it's a flight app): a soft dark
-// underlay plus a crisp light core, so they read over sand and forest alike.
-const BORDER_UNDER = 'rgba(18,44,38,0.35)'
-const BORDER_STROKE = 'rgba(255,255,255,0.62)'
+// Coastline and country borders share one style: a multiply stroke, so each
+// line reads as a darkened shade of whatever terrain (or ocean) it crosses —
+// classic printed-atlas linework. Country borders are a touch heavier and
+// fade away as the camera pulls up to altitude.
+const BORDER_MULT = 'rgb(158,164,176)' // multiply → ~38% darkening of the underlay
 const GRATICULE_STROKE = 'rgba(255,255,255,0.07)'
 const ATMO = [125, 211, 252]
 const ATMO_A = 0.36
 const LIMB_A = 0.34
 const STAR_DIM = 0.75
-const ARC_HALO = 'rgb(12,28,56)'
 
 // Stylized-atlas land: a climate tint (satellite imagery posterized to a
 // small designed palette, then smoothed) — smooth designed color at any
@@ -148,7 +151,12 @@ void main() {
   vec2 tc = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
   vec3 land = texture2D(uTex, tc).rgb;
   vec3 mk = texture2D(uMask, tc).rgb;
-  float m = mk.r;
+  // Crisp shoreline: the mask's linear-filter ramp is ~1 texel wide, which at
+  // high zoom smears terrain past the coast vector. Sharpen the threshold in
+  // proportion to zoom (uR px per globe radius) so the edge stays ~1px on
+  // screen but keeps its anti-aliasing when zoomed out.
+  float halfw = clamp(340.0 / uR, 0.06, 0.5);
+  float m = smoothstep(0.5 - halfw, 0.5 + halfw, mk.r);
   // classic-atlas country tint: a subtle warm/cool + light/dark nudge per
   // country (baked into the mask's G/B channels; neighbors never match)
   float wc = mk.g - 0.502;
@@ -195,7 +203,8 @@ interface Playback {
 }
 
 function shortestDelta(deg: number): number {
-  return ((deg + 540) % 360) - 180
+  // double-mod so aggressive spins (|deg| >> 360) still land in [-180, 180)
+  return ((((deg + 180) % 360) + 360) % 360) - 180
 }
 
 function easeInOut(t: number): number {
@@ -212,8 +221,11 @@ function rotationFor(p: [number, number]): [number, number] {
 }
 
 function zoomFor(angular: number): number {
+  // Fit both endpoints plus padding: centered on the midpoint, each endpoint
+  // sits sin(a/2) globe-radii from screen center, so this zoom puts them at
+  // ~70% of the viewport's half-extent. Short hops get to zoom right in.
   const a = Math.min(angular, Math.PI * 0.95)
-  return Math.max(1, Math.min(2.3, 0.8 / Math.sin(Math.max(a, 0.05) / 2)))
+  return Math.max(1, Math.min(5, 0.82 / Math.sin(Math.max(a, 0.03) / 2)))
 }
 
 /** Spherical centroid of a set of [lon, lat] points. */
@@ -387,8 +399,8 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         // ocean outside, so vector coastlines stay the single source of truth
         // for shorelines); G/B carry each country's atlas-tint class around a
         // neutral 128, so mip blending at edges fades to "no shift".
-        const MW = 2048
-        const MH = 1024
+        const MW = 4096 // high-res so the mask edge tracks the coast vectors even zoomed in
+        const MH = 2048
         const maskCanvas = document.createElement('canvas')
         maskCanvas.width = MW
         maskCanvas.height = MH
@@ -399,16 +411,40 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           .scale(MW / (2 * Math.PI))
           .translate([MW / 2, MH / 2])
         const eqPath = geoPath(eq, mg)
+        // tint pass — G/B only. fill + stroke so neighboring fills leave no
+        // antialiased seams; the stroke's half-texel coastal bloat is harmless
+        // here because these channels aren't the land/ocean decision.
         countries.features.forEach((f: any, i: number) => {
           const [wc, ld] = TINT_CLASSES[countryTint[i]]
-          mg.fillStyle = `rgb(255,${Math.round(128 + wc * 100)},${Math.round(128 + ld * 100)})`
+          mg.fillStyle = `rgb(0,${Math.round(128 + wc * 100)},${Math.round(128 + ld * 100)})`
           mg.strokeStyle = mg.fillStyle
-          mg.lineWidth = 1 // fill + stroke: no antialiased seams between fills
+          mg.lineWidth = 1
           mg.beginPath()
           eqPath(f)
           mg.fill()
           mg.stroke()
         })
+        // coverage pass — R only, fill without stroke so the land edge sits
+        // exactly on the coast vectors (a stroke would push it half a texel
+        // out to sea, which zoomed in reads as terrain leaking past the
+        // shoreline). Additive fills close the seams instead: neighboring
+        // countries tile exactly, so their edge coverages sum back to full.
+        const covCanvas = document.createElement('canvas')
+        covCanvas.width = MW
+        covCanvas.height = MH
+        const cg = covCanvas.getContext('2d')!
+        cg.fillStyle = '#000'
+        cg.fillRect(0, 0, MW, MH)
+        cg.globalCompositeOperation = 'lighter'
+        cg.fillStyle = 'rgb(255,0,0)'
+        const covPath = geoPath(eq, cg)
+        countries.features.forEach((f: any) => {
+          cg.beginPath()
+          covPath(f)
+          cg.fill()
+        })
+        mg.globalCompositeOperation = 'lighter' // fills R; G/B stay untouched
+        mg.drawImage(covCanvas, 0, 0)
         makeTex(1)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskCanvas)
         gl.generateMipmap(gl.TEXTURE_2D)
@@ -472,11 +508,12 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           }
           const d =
             uu * se - vv2 * sn + (rr < 1 ? Math.sqrt(1 - rr) : 0) * sf // cos(angle to sun)
-          // night darkening: smoothstep across a ~18° twilight band,
-          // deep enough that only the city lights sparkle through
+          // night darkening: smoothstep across a ~18° twilight band — deep
+          // enough to feel like night, light enough that country tints and
+          // borders still read through the dark
           let t = (d + 0.02) / 0.32
           t = t < 0 ? 0 : t > 1 ? 1 : t
-          const night = (1 - t * t * (3 - 2 * t)) * 0.9
+          const night = (1 - t * t * (3 - 2 * t)) * 0.78
           // warm sunset band, gated so it dissolves into true night
           const band = 1 - Math.abs(d - 0.08) / 0.13
           let gate = (d + 0.01) / 0.09
@@ -487,14 +524,28 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
             data[k + 3] = 0
             continue
           }
-          data[k] = (3 * night + 255 * warm) / a
-          data[k + 1] = (7 * night + 132 * warm) / a
-          data[k + 2] = (18 * night + 70 * warm) / a
+          data[k] = (7 * night + 255 * warm) / a
+          data[k + 1] = (13 * night + 132 * warm) / a
+          data[k + 2] = (30 * night + 70 * warm) / a
           data[k + 3] = Math.min(255, a * 255)
         }
       }
       shadeCtx.putImageData(shadeImg, 0, 0)
     }
+
+    // Pre-rendered warm glow sprite for the night-side city lights: a bright
+    // round core dissolving into a soft halo. drawImage per light is cheap;
+    // per-light radial gradients would not be.
+    const glowSprite = document.createElement('canvas')
+    glowSprite.width = glowSprite.height = 64
+    const gg = glowSprite.getContext('2d')!
+    const glowGrad = gg.createRadialGradient(32, 32, 0, 32, 32, 32)
+    glowGrad.addColorStop(0, 'rgba(255,243,214,0.95)')
+    glowGrad.addColorStop(0.16, 'rgba(255,220,150,0.7)')
+    glowGrad.addColorStop(0.45, 'rgba(255,198,112,0.2)')
+    glowGrad.addColorStop(1, 'rgba(255,180,90,0)')
+    gg.fillStyle = glowGrad
+    gg.fillRect(0, 0, 64, 64)
 
     starsRef.current = Array.from({ length: 170 }, () => ({
       x: Math.random(),
@@ -681,21 +732,27 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.lineWidth = 1
       ctx.stroke()
 
+      // multiply strokes: every border line is a darkened shade of the
+      // terrain it sits on, so coast and country linework match by nature
+      ctx.save()
+      ctx.globalCompositeOperation = 'multiply'
+      ctx.lineJoin = 'round'
+      ctx.strokeStyle = BORDER_MULT
       ctx.beginPath()
       path(coastline)
-      ctx.strokeStyle = COAST_STROKE
-      ctx.lineWidth = 1
+      ctx.lineWidth = 1.25
       ctx.stroke()
-
-      ctx.beginPath()
-      path(borders)
-      ctx.lineJoin = 'round'
-      ctx.strokeStyle = BORDER_UNDER
-      ctx.lineWidth = 2.4
-      ctx.stroke()
-      ctx.strokeStyle = BORDER_STROKE
-      ctx.lineWidth = 0.9
-      ctx.stroke()
+      // country borders only exist near the ground — fade in past zoom ~1.15
+      const borderFade = Math.max(0, Math.min(1, (v.zoom - 1.15) / 0.45))
+      if (borderFade > 0.01) {
+        ctx.globalAlpha = borderFade
+        ctx.beginPath()
+        path(borders)
+        ctx.lineWidth = 1.5
+        ctx.stroke()
+        ctx.globalAlpha = 1
+      }
+      ctx.restore()
 
       // night falls over surface and vectors alike
       renderShade(sun.vec)
@@ -706,9 +763,8 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.drawImage(shadeCanvas, cx - R - 2, cy - R - 2, R * 2 + 4, R * 2 + 4)
       ctx.restore()
 
-      // city lights sparkle on the night side (from the airport DB),
-      // each with its own slow twinkle
-      ctx.fillStyle = 'rgb(255,214,140)'
+      // city lights glow on the night side (from the airport DB), round and
+      // haloed, each with its own faint slow twinkle
       const lightSize = Math.sqrt(v.zoom)
       for (let li = 0; li < CITY_LIGHTS.length; li++) {
         const [llon, llat, rank] = CITY_LIGHTS[li]
@@ -722,12 +778,12 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const nd = Math.min(1, Math.max(0, (Math.PI / 2 + 0.06 - dAnti) / 0.3))
         const twinkle = v.reducedMotion
           ? 1
-          : 0.8 + 0.2 * Math.sin(now * 0.0011 * (1 + (li % 7) * 0.3) + li * 1.7)
-        const a = nd * (rank === 0 ? 1 : 0.65) * twinkle * Math.cos(Math.min(dView, 1.5))
+          : 0.86 + 0.14 * Math.sin(now * 0.0011 * (1 + (li % 7) * 0.3) + li * 1.7)
+        const a = nd * (rank === 0 ? 1 : 0.6) * twinkle * Math.cos(Math.min(dView, 1.5))
         if (a < 0.02) continue
         ctx.globalAlpha = a
-        const s = (rank === 0 ? 2.2 : 1.4) * lightSize
-        ctx.fillRect(xy[0] - s / 2, xy[1] - s / 2, s, s)
+        const s = (rank === 0 ? 9 : 5.5) * lightSize
+        ctx.drawImage(glowSprite, xy[0] - s / 2, xy[1] - s / 2, s, s)
       }
       ctx.globalAlpha = 1
 
@@ -746,6 +802,11 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       const badges: Array<{ x: number; y: number; id: string }> = []
       const labels = new Map<string, { p: [number, number]; iata: string }>()
 
+      // overlay elements (arcs, dots, badges, labels) grow gently with zoom:
+      // close-up there's more ground per screen px, so heavier lines and
+      // larger type fill the room instead of getting lost in it
+      const es = Math.min(1.6, Math.pow(v.zoom, 0.3))
+
       ctx.lineCap = 'round'
 
       geoms.forEach((geom, idx) => {
@@ -763,26 +824,55 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           pts.push(projectLifted(geom.samples[i], geom.lift * Math.sin(Math.PI * t), cx, cy))
         }
 
+        // contiguous visible stretches of the arc (it can dip behind the limb)
+        const runs: Array<{ start: number; end: number }> = []
+        let runStart = -1
+        for (let i = 0; i <= pts.length; i++) {
+          if (i < pts.length && pts[i]) {
+            if (runStart < 0) runStart = i
+          } else if (runStart >= 0) {
+            if (i - runStart > 1) runs.push({ start: runStart, end: i - 1 })
+            runStart = -1
+          }
+        }
+
+        // one stroke per run, gradient painted along it — stroking the arc
+        // segment-by-segment would double the translucent passes wherever
+        // round caps overlap, beading the line with darker dots
         const strokeRuns = (width: number, alpha: number, color?: string) => {
           if (alpha < 0.01) return
           ctx.globalAlpha = alpha
-          for (let i = 1; i < pts.length; i++) {
-            const a = pts[i - 1]
-            const b = pts[i]
-            if (!a || !b) continue
+          ctx.lineWidth = width
+          for (const run of runs) {
+            const a = pts[run.start]!
+            const b = pts[run.end]!
+            if (color) {
+              ctx.strokeStyle = color
+            } else if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 2) {
+              ctx.strokeStyle = ARC_COLORS[Math.floor((run.start + run.end) / 2)]
+            } else {
+              const grad = ctx.createLinearGradient(a[0], a[1], b[0], b[1])
+              const span = run.end - run.start
+              const step = Math.max(1, Math.ceil(span / 10))
+              for (let i = run.start; i < run.end; i += step) {
+                grad.addColorStop((i - run.start) / span, ARC_COLORS[i])
+              }
+              grad.addColorStop(1, ARC_COLORS[run.end])
+              ctx.strokeStyle = grad
+            }
             ctx.beginPath()
             ctx.moveTo(a[0], a[1])
-            ctx.lineTo(b[0], b[1])
-            ctx.strokeStyle = color ?? ARC_COLORS[i]
-            ctx.lineWidth = width
+            for (let i = run.start + 1; i <= run.end; i++) ctx.lineTo(pts[i]![0], pts[i]![1])
             ctx.stroke()
           }
           ctx.globalAlpha = 1
         }
 
-        // dark halo keeps the gradient readable on the bright day side
-        strokeRuns(selected ? 7 : 4.5, selected ? 0.5 : 0.35, ARC_HALO)
-        strokeRuns(selected ? 3 : 2, selected ? 1 : 0.85)
+        // luminous line: a soft same-hue glow under a crisp gradient core —
+        // no outline, the arc reads as light rather than paint
+        strokeRuns((selected ? 12 : 8.5) * es, selected ? 0.32 : 0.22)
+        strokeRuns((selected ? 4 : 3) * es, selected ? 1 : 0.95)
+        if (selected) strokeRuns(1.6 * es, 0.8, 'rgba(255,255,255,0.95)')
 
         // traveling comet — a faint pulse of motion along completed arcs
         if (!v.reducedMotion && progress >= 1 && !v.playback) {
@@ -792,7 +882,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
             ctx.globalAlpha = 0.9
             ctx.fillStyle = '#ffffff'
             ctx.beginPath()
-            ctx.arc(p[0], p[1], selected ? 2.6 : 1.8, 0, Math.PI * 2)
+            ctx.arc(p[0], p[1], (selected ? 2.6 : 1.8) * es, 0, Math.PI * 2)
             ctx.fill()
             ctx.globalAlpha = 1
           }
@@ -803,24 +893,24 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           const airport = t01 === 0 ? geom.flight.fromAirport : geom.flight.toAirport
           const p = projectLifted([airport.lon, airport.lat], 0, cx, cy)
           if (!p) return
-          const color = t01 === 0 ? ARC_COLORS[0] : ARC_COLORS[ARC_SAMPLES]
+          const color = t01 === 0 ? ORIGIN_DOT : DEST_DOT
           if (!v.reducedMotion) {
             const pulse = ((now / 1600) + idx * 0.31 + t01 * 0.5) % 1
             ctx.globalAlpha = (1 - pulse) * 0.45
             ctx.strokeStyle = color
-            ctx.lineWidth = 1.4
+            ctx.lineWidth = 1.4 * es
             ctx.beginPath()
-            ctx.arc(p[0], p[1], 3.5 + pulse * 10, 0, Math.PI * 2)
+            ctx.arc(p[0], p[1], (3.5 + pulse * 10) * es, 0, Math.PI * 2)
             ctx.stroke()
             ctx.globalAlpha = 1
           }
           ctx.fillStyle = color
           ctx.beginPath()
-          ctx.arc(p[0], p[1], 3.2, 0, Math.PI * 2)
+          ctx.arc(p[0], p[1], 3.2 * es, 0, Math.PI * 2)
           ctx.fill()
           ctx.fillStyle = '#0b1526'
           ctx.beginPath()
-          ctx.arc(p[0], p[1], 1.2, 0, Math.PI * 2)
+          ctx.arc(p[0], p[1], 1.2 * es, 0, Math.PI * 2)
           ctx.fill()
           labels.set(airport.iata, { p, iata: airport.iata })
         }
@@ -833,14 +923,14 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           if (mid) {
             badges.push({ x: mid[0], y: mid[1], id: geom.flight.id })
             ctx.beginPath()
-            ctx.arc(mid[0], mid[1], 8.5, 0, Math.PI * 2)
-            ctx.fillStyle = selected ? ARC_COLORS[Math.floor(ARC_SAMPLES / 2)] : LABEL_BG
+            ctx.arc(mid[0], mid[1], 10 * es, 0, Math.PI * 2)
+            ctx.fillStyle = selected ? '#7dd3fc' : LABEL_BG
             ctx.fill()
-            ctx.strokeStyle = ARC_COLORS[Math.floor(ARC_SAMPLES / 2)]
-            ctx.lineWidth = 1.2
+            ctx.strokeStyle = selected ? 'rgba(255,255,255,0.9)' : 'rgba(176,214,255,0.45)'
+            ctx.lineWidth = 1
             ctx.stroke()
-            ctx.fillStyle = selected ? '#1a0a10' : LABEL_TEXT
-            ctx.font = '700 10px system-ui, -apple-system, sans-serif'
+            ctx.fillStyle = selected ? '#08222e' : LABEL_TEXT
+            ctx.font = `650 ${(11.5 * es).toFixed(1)}px system-ui, -apple-system, sans-serif`
             ctx.textAlign = 'center'
             ctx.textBaseline = 'middle'
             ctx.fillText(String(idx + 1), mid[0], mid[1] + 0.5)
@@ -850,16 +940,16 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       badgesRef.current = badges
 
       // airport labels (drawn last so they sit above arcs)
-      ctx.font = '600 10.5px system-ui, -apple-system, sans-serif'
+      ctx.font = `600 ${(12.5 * es).toFixed(1)}px system-ui, -apple-system, sans-serif`
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       for (const { p, iata } of labels.values()) {
         const tw = ctx.measureText(iata).width
         const bx = p[0]
-        const by = p[1] - 14
+        const by = p[1] - 16 * es
         ctx.fillStyle = LABEL_BG
         ctx.beginPath()
-        ctx.roundRect(bx - tw / 2 - 5, by - 8, tw + 10, 16, 8)
+        ctx.roundRect(bx - tw / 2 - 6 * es, by - 9.5 * es, tw + 12 * es, 19 * es, 9.5 * es)
         ctx.fill()
         ctx.strokeStyle = 'rgba(255,255,255,0.12)'
         ctx.lineWidth = 1
@@ -877,11 +967,14 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           const t = Math.min(1, (now - pb.start) / dur)
           const et = easeInOut(t)
           const pos = geom.interp(et)
-          v.target = { rot: rotationFor(pos), zoom: 1.35 }
+          // fly low: short hops hug the ground, long hauls pull up a little —
+          // the closer camera makes the ground actually stream past
+          const flyZoom = Math.max(2.2, Math.min(4, 4.3 - (geom.angular / Math.PI) * 2.6))
+          v.target = { rot: rotationFor(pos), zoom: flyZoom }
           const liftT = geom.lift * Math.sin(Math.PI * et)
           const p = projectLifted(pos, liftT, cx, cy)
           const p2 = projectLifted(geom.interp(Math.min(1, et + 0.01)), liftT, cx, cy)
-          if (p && p2) drawPlane(p[0], p[1], Math.atan2(p2[1] - p[1], p2[0] - p[0]), 1.15)
+          if (p && p2) drawPlane(p[0], p[1], Math.atan2(p2[1] - p[1], p2[0] - p[0]), 1.15 * es)
           if (t >= 1) {
             pb.phase = 'dwell'
             pb.start = now
@@ -941,7 +1034,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const [a, b] = [...pointers.values()]
         const d = Math.hypot(a.x - b.x, a.y - b.y)
         if (pinchDist > 0) {
-          v.zoom = Math.max(0.7, Math.min(4, v.zoom * (d / pinchDist)))
+          v.zoom = Math.max(0.7, Math.min(6.5, v.zoom * (d / pinchDist)))
         }
         pinchDist = d
         interact()
@@ -977,9 +1070,10 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           const x = downPos.x - rect.left
           const y = downPos.y - rect.top
           let best: { id: string; d: number } | null = null
+          const hitR = 18 * Math.min(1.6, Math.pow(v.zoom, 0.3)) // badges scale with zoom
           for (const bdg of badgesRef.current) {
             const d = Math.hypot(bdg.x - x, bdg.y - y)
-            if (d < 16 && (!best || d < best.d)) best = { id: bdg.id, d }
+            if (d < hitR && (!best || d < best.d)) best = { id: bdg.id, d }
           }
           if (best) propsRef.current.onSelect(best.id)
         } else if (performance.now() - lastMove.t > 80) {
@@ -991,7 +1085,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      v.zoom = Math.max(0.7, Math.min(4, v.zoom * Math.exp(-e.deltaY * 0.0016)))
+      v.zoom = Math.max(0.7, Math.min(6.5, v.zoom * Math.exp(-e.deltaY * 0.0016)))
       interact()
     }
 
