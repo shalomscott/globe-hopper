@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Pencil, Plane, Trash2, X } from 'lucide-react'
 import { fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/geo'
+import { arrivalOf } from '../lib/time'
 import type { ResolvedFlight } from '../types'
 
 interface FlightPeekProps {
@@ -53,8 +54,13 @@ export function FlightPeek({
     else if (d > 48) step(-1)
   }
 
+  const arrival = arrivalOf(flight)
   const stats = [
-    flight.time ? fmtTime(flight.time) : '',
+    flight.time
+      ? arrival
+        ? `${fmtTime(flight.time)} – ${fmtTime(arrival.time)}${arrival.dayOffset !== 0 ? ` ${arrival.dayOffset > 0 ? '+' : ''}${arrival.dayOffset}d` : ''}`
+        : fmtTime(flight.time)
+      : '',
     flight.minutes > 0 ? fmtDuration(flight.minutes) : '',
     fmtDistance(flight.distanceKm, units),
   ].filter(Boolean)

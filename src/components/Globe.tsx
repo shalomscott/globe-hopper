@@ -804,8 +804,11 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
 
       // overlay elements (arcs, dots, badges, labels) grow gently with zoom:
       // close-up there's more ground per screen px, so heavier lines and
-      // larger type fill the room instead of getting lost in it
-      const es = Math.min(1.6, Math.pow(v.zoom, 0.3))
+      // larger type fill the room instead of getting lost in it. On phones
+      // the same furniture crowds the smaller globe, so scale it down too
+      // (tap targets in the hit test stay full size).
+      const ds = Math.min(1, Math.max(0.75, Math.min(w, h) / 700))
+      const es = Math.min(1.6, Math.pow(v.zoom, 0.3)) * ds
 
       ctx.lineCap = 'round'
 

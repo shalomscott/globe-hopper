@@ -1,6 +1,7 @@
 import { Fragment } from 'react'
 import { MoonStar, Pencil, Plane, Trash2 } from 'lucide-react'
 import { daysBetween, fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/geo'
+import { arrivalOf } from '../lib/time'
 import type { ResolvedFlight } from '../types'
 
 interface FlightListProps {
@@ -26,8 +27,13 @@ export function FlightList({
     <ol className="flight-list">
       {flights.map((f, i) => {
         const next = flights[i + 1]
+        const arrival = arrivalOf(f)
+        // Nights are counted from the day you actually land there — timezone
+        // shifts and red-eyes included — not the day you took off.
         const stayNights =
-          next && next.from === f.to ? Math.max(0, daysBetween(f.date, next.date)) : null
+          next && next.from === f.to
+            ? Math.max(0, daysBetween(arrival?.date ?? f.date, next.date))
+            : null
         const selected = f.id === selectedId
         return (
           <Fragment key={f.id}>
@@ -47,7 +53,20 @@ export function FlightList({
                 <span className="ticket-cities">
                   {f.fromAirport.city} to {f.toAirport.city}
                 </span>
-                {f.time && <span className="ticket-time">{fmtTime(f.time)}</span>}
+                {f.time && (
+                  <span className="ticket-time">
+                    {fmtTime(f.time)}
+                    {arrival && (
+                      <>
+                        {' – '}
+                        {fmtTime(arrival.time)}
+                        {arrival.dayOffset !== 0 && (
+                          <sup className="day-offset">{arrival.dayOffset > 0 ? `+${arrival.dayOffset}` : arrival.dayOffset}</sup>
+                        )}
+                      </>
+                    )}
+                  </span>
+                )}
               </div>
               <div className="ticket-perf" aria-hidden />
               <div className="ticket-row ticket-foot">

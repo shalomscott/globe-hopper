@@ -240,6 +240,43 @@ input[type='time'] {
   color: #ffa5b1;
 }
 
+.form-hint {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* Duration · Lands — the field's label doubles as the mode switch */
+.length-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--ink-muted);
+}
+
+.length-mode {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: var(--ink-muted);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.15s, color 0.15s;
+}
+
+.length-mode:hover {
+  opacity: 0.85;
+}
+
+.length-mode.active {
+  color: var(--accent-origin);
+  opacity: 1;
+  cursor: default;
+}
+
 .form-actions {
   display: flex;
   gap: 8px;
@@ -467,6 +504,14 @@ input[type='time'] {
   font-size: 13px;
   color: var(--ink-secondary);
   white-space: nowrap;
+}
+
+/* "+1" beside a landing time: the calendar flipped mid-flight */
+.day-offset {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--accent-origin);
+  margin-left: 1px;
 }
 
 .ticket-perf {
