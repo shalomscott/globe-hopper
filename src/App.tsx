@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Earth, Eye, Pencil, Play, PlaneTakeoff, Send } from 'lucide-react'
+import { ChevronDown, Earth, Eye, FilePlus2, List, Pencil, Play, PlaneTakeoff, Send } from 'lucide-react'
 import { Globe, type GlobeHandle } from './components/Globe'
+import { ConfirmDialog, type ConfirmRequest } from './components/ConfirmDialog'
 import { FlightForm } from './components/FlightForm'
 import { FlightList } from './components/FlightList'
+import { FlightPeek } from './components/FlightPeek'
 import { StatsBar } from './components/StatsBar'
 import { getAirport } from './lib/airports'
 import { distanceKm, fmtDistance } from './lib/geo'
-import { encodeTrip, EXAMPLE_TRIP, loadInitialTrip, newId, saveLocal, writeHash } from './lib/encoding'
+import { encodeTrip, EXAMPLE_TRIP, loadInitialTrip, loadLocal, newId, saveLocal, writeHash } from './lib/encoding'
 import type { Flight, ResolvedFlight, Trip } from './types'
 
 function resolve(flights: Flight[]): ResolvedFlight[] {
@@ -29,6 +31,8 @@ function chronological(flights: Flight[]): Flight[] {
   return [...flights].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
 }
 
+const isSmallScreen = () => window.matchMedia('(max-width: 800px)').matches
+
 const initial = loadInitialTrip()
 
 export default function App() {
@@ -42,15 +46,16 @@ export default function App() {
     localStorage.getItem('globe-hopper-units') === 'mi' ? 'mi' : 'km',
   )
   const [toast, setToast] = useState('')
-  // Mobile bottom sheet: shared trips open with the globe front and center.
-  const [sheetOpen, setSheetOpen] = useState(
-    () => !(initial.view && initial.trip.flights.length),
+  // On small screens the app is binary: either the globe owns the screen or
+  // the itinerary does. Trips with flights open on the globe.
+  const [mobileView, setMobileView] = useState<'globe' | 'itinerary'>(() =>
+    initial.trip.flights.length ? 'globe' : 'itinerary',
+  )
+  const [showHint, setShowHint] = useState(
+    () => !localStorage.getItem('globe-hopper-hint-seen'),
   )
   const globeRef = useRef<GlobeHandle>(null)
   const toastTimer = useRef<number>(0)
-  const sheetRef = useRef<HTMLElement>(null)
-  const grabRef = useRef<HTMLButtonElement>(null)
-  const drag = useRef({ y: 0, t: 0, dy: 0, active: false, moved: false })
 
   const flights = useMemo(() => resolve(trip.flights), [trip.flights])
 
@@ -69,6 +74,12 @@ export default function App() {
     setToast(msg)
     window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(''), 2600)
+  }
+
+  const dismissHint = () => {
+    if (!showHint) return
+    setShowHint(false)
+    localStorage.setItem('globe-hopper-hint-seen', '1')
   }
 
   const addOrUpdate = (data: Omit<Flight, 'id'>) => {
@@ -109,11 +120,51 @@ export default function App() {
   const hasFlights = flights.length > 0
   const viewing = mode === 'view'
   const totalKm = useMemo(() => flights.reduce((s, f) => s + f.distanceKm, 0), [flights])
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
+
+  const hasContent = (t: Trip | null): t is Trip =>
+    !!t && (t.flights.length > 0 || !!t.title.trim())
 
   const enterEdit = () => {
-    setMode('edit')
-    setSheetOpen(true)
-    showToast('This trip is yours to edit now')
+    const adopt = () => {
+      setMode('edit')
+      setMobileView('itinerary')
+      showToast('This trip is yours now — edit away')
+    }
+    // Adopting a shared trip overwrites whatever this browser was planning.
+    const saved = loadLocal()
+    if (hasContent(saved) && encodeTrip(saved) !== encodeTrip(trip)) {
+      setConfirm({
+        title: 'Make this trip yours?',
+        body: `Editing it will replace “${saved.title || 'your saved trip'}” on this device.`,
+        confirmLabel: 'Replace mine',
+        action: adopt,
+      })
+    } else {
+      adopt()
+    }
+  }
+
+  const startNewTrip = () => {
+    const lost = viewing ? loadLocal() : trip
+    const fresh = () => {
+      setTrip({ title: '', flights: [] })
+      setEditing(null)
+      setSelectedId(null)
+      setMode('edit')
+      setMobileView('itinerary')
+      showToast('Fresh start — where to first?')
+    }
+    if (hasContent(lost)) {
+      setConfirm({
+        title: 'Start a new trip?',
+        body: `“${lost.title || 'Your current trip'}” will be cleared from this device. A shared link is the only thing that still remembers it.`,
+        confirmLabel: 'Start fresh',
+        action: fresh,
+      })
+    } else {
+      fresh()
+    }
   }
 
   const enterView = () => {
@@ -123,68 +174,31 @@ export default function App() {
 
   const playTrip = () => {
     globeRef.current?.playTrip()
-    setSheetOpen(false) // give the globe the whole screen on mobile
+    setMobileView('globe') // give the globe the whole screen on mobile
+    dismissHint()
   }
 
-  // Bottom sheet drag (the grab handle only exists on small screens).
-  const grabDown = (e: React.PointerEvent) => {
-    drag.current = { y: e.clientY, t: performance.now(), dy: 0, active: true, moved: false }
-    grabRef.current?.setPointerCapture(e.pointerId)
+  // Picking a flight from the list on a phone means "show me it on the globe".
+  const selectFromList = (id: string | null) => {
+    setSelectedId(id)
+    if (id && isSmallScreen()) setMobileView('globe')
   }
-  const grabMove = (e: React.PointerEvent) => {
-    const d = drag.current
-    const sheet = sheetRef.current
-    if (!d.active || !sheet) return
-    d.dy = e.clientY - d.y
-    if (!d.moved && Math.abs(d.dy) < 7) return
-    d.moved = true
-    const closed = sheet.offsetHeight - (grabRef.current?.offsetHeight ?? 78)
-    const base = sheetOpen ? 0 : closed
-    const y = Math.min(closed, Math.max(0, base + d.dy))
-    sheet.classList.add('dragging')
-    sheet.style.transform = `translateY(${y}px)`
-  }
-  const grabUp = () => {
-    const d = drag.current
-    const sheet = sheetRef.current
-    if (!d.active) return
-    d.active = false
-    if (sheet) {
-      sheet.classList.remove('dragging')
-      sheet.style.transform = ''
-    }
-    if (!d.moved) {
-      setSheetOpen((o) => !o) // a tap toggles
-      return
-    }
-    const v = d.dy / Math.max(1, performance.now() - d.t) // px per ms
-    if (sheetOpen) setSheetOpen(!(d.dy > 70 || v > 0.45))
-    else setSheetOpen(d.dy < -60 || v < -0.45)
+
+  const editFlight = (f: Flight) => {
+    setEditing(f)
+    setMobileView('itinerary')
   }
 
   return (
     <div className="app">
-      <aside className={`sidebar${sheetOpen ? ' sheet-open' : ''}`} ref={sheetRef}>
+      <aside className={`sidebar${mobileView === 'itinerary' ? ' itinerary-open' : ''}`}>
         <button
           type="button"
-          className="sheet-grab"
-          ref={grabRef}
-          aria-expanded={sheetOpen}
-          aria-label={sheetOpen ? 'Collapse itinerary panel' : 'Expand itinerary panel'}
-          onPointerDown={grabDown}
-          onPointerMove={grabMove}
-          onPointerUp={grabUp}
-          onPointerCancel={grabUp}
+          className="itin-close"
+          onClick={() => setMobileView('globe')}
+          aria-label="Show the globe"
         >
-          <span className="grab-bar" aria-hidden />
-          <span className="sheet-peek-info">
-            <strong>{trip.title || (hasFlights ? 'Trip itinerary' : 'Globe Hopper')}</strong>
-            <span>
-              {hasFlights
-                ? `${flights.length} flight${flights.length === 1 ? '' : 's'} · ${fmtDistance(totalKm, units)}`
-                : 'Tap to plan your trip'}
-            </span>
-          </span>
+          <ChevronDown size={19} />
         </button>
         <header className="sidebar-header">
           <div className="brand">
@@ -230,8 +244,8 @@ export default function App() {
                   type="button"
                   className="btn btn-ghost btn-icon"
                   onClick={enterEdit}
-                  title="Edit this trip"
-                  aria-label="Edit this trip"
+                  title="Make this trip yours to edit"
+                  aria-label="Make this trip yours to edit"
                 >
                   <Pencil size={15} />
                 </button>
@@ -240,20 +254,29 @@ export default function App() {
                   type="button"
                   className="btn btn-ghost btn-icon"
                   onClick={enterView}
-                  title="Preview the clean read-only view"
-                  aria-label="Preview the clean read-only view"
+                  title="See it the way your friends will"
+                  aria-label="See it the way your friends will"
                 >
                   <Eye size={16} />
                 </button>
               )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                onClick={startNewTrip}
+                title="Start a new trip"
+                aria-label="Start a new trip"
+              >
+                <FilePlus2 size={15} />
+              </button>
             </div>
             <FlightList
               flights={flights}
               selectedId={selectedId}
               units={units}
               readOnly={viewing}
-              onSelect={setSelectedId}
-              onEdit={(f) => setEditing(f)}
+              onSelect={selectFromList}
+              onEdit={editFlight}
               onDelete={deleteFlight}
             />
             <StatsBar
@@ -267,8 +290,7 @@ export default function App() {
             <PlaneTakeoff size={28} className="empty-icon" aria-hidden />
             <p className="empty-title">Where to first?</p>
             <p className="empty-sub">
-              Add your flights above and watch them arc across the globe. Everything lives in the
-              URL — share the link and your trip travels with it.
+              Add your first flight above and watch it arc across the globe.
             </p>
             <button
               type="button"
@@ -282,15 +304,56 @@ export default function App() {
 
         <footer className="sidebar-footer">
           {viewing
-            ? 'Shared with Globe Hopper · drag the globe, scroll to zoom · tap the pencil to make this trip yours'
-            : 'Fully client-side · your trip lives in the URL · drag the globe, scroll to zoom'}
+            ? 'Someone mapped this trip for you — tap the pencil to edit it, or the plus to start your own.'
+            : 'Your whole trip fits in the link — share it and it travels with you.'}
         </footer>
       </aside>
 
-      <main className="globe-wrap">
+      <main className="globe-wrap" onPointerDownCapture={dismissHint}>
         <Globe ref={globeRef} flights={flights} selectedId={selectedId} onSelect={setSelectedId} />
         {trip.title && hasFlights && <div className="globe-title">{trip.title}</div>}
+        {showHint && <div className="globe-hint">Drag to spin · pinch or scroll to zoom</div>}
+        {selectedId && (
+          <FlightPeek
+            flights={flights}
+            selectedId={selectedId}
+            units={units}
+            onSelect={setSelectedId}
+            onEdit={viewing ? undefined : editFlight}
+            onDelete={viewing ? undefined : deleteFlight}
+          />
+        )}
+        <div className="trip-peek">
+          <span className="trip-peek-info">
+            <strong>{trip.title || (hasFlights ? 'Trip itinerary' : 'Globe Hopper')}</strong>
+            <span>
+              {hasFlights
+                ? `${flights.length} flight${flights.length === 1 ? '' : 's'} · ${fmtDistance(totalKm, units)}`
+                : 'The world awaits'}
+            </span>
+          </span>
+          {hasFlights && (
+            <button
+              type="button"
+              className="btn btn-ghost trip-peek-play"
+              onClick={playTrip}
+              title="Fly the trip"
+              aria-label="Fly the trip"
+            >
+              <Play size={15} strokeWidth={2.4} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost trip-peek-btn"
+            onClick={() => setMobileView('itinerary')}
+          >
+            <List size={14} strokeWidth={2.4} /> {hasFlights ? 'Itinerary' : 'Plan a trip'}
+          </button>
+        </div>
       </main>
+
+      {confirm && <ConfirmDialog req={confirm} onClose={() => setConfirm(null)} />}
 
       <div className={`toast${toast ? ' visible' : ''}`} role="status" aria-live="polite">
         {toast}

@@ -1,5 +1,5 @@
 import { Fragment } from 'react'
-import { ArrowRight, MoonStar, Pencil, Trash2 } from 'lucide-react'
+import { MoonStar, Pencil, Plane, Trash2 } from 'lucide-react'
 import { daysBetween, fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/geo'
 import type { ResolvedFlight } from '../types'
 
@@ -35,51 +35,56 @@ export function FlightList({
               className={`flight-card${selected ? ' selected' : ''}`}
               onClick={() => onSelect(selected ? null : f.id)}
             >
-              <span className="flight-num">{i + 1}</span>
-              <div className="flight-main">
-                <div className="flight-route">
+              <div className="ticket-row">
+                <span className="ticket-route">
                   <span className="route-code">{f.from}</span>
-                  <span className="route-arrow" aria-hidden>
-                    <ArrowRight size={14} strokeWidth={2.2} />
-                  </span>
+                  <Plane size={14} className="route-plane" aria-hidden />
                   <span className="route-code">{f.to}</span>
-                  <span className="route-cities">
-                    {f.fromAirport.city} to {f.toAirport.city}
-                  </span>
-                </div>
-                <div className="flight-meta">
-                  <span>{fmtDate(f.date)}</span>
-                  {f.time && <span>{fmtTime(f.time)}</span>}
+                </span>
+                <span className="ticket-date">{fmtDate(f.date)}</span>
+              </div>
+              <div className="ticket-row ticket-sub">
+                <span className="ticket-cities">
+                  {f.fromAirport.city} to {f.toAirport.city}
+                </span>
+                {f.time && <span className="ticket-time">{fmtTime(f.time)}</span>}
+              </div>
+              <div className="ticket-perf" aria-hidden />
+              <div className="ticket-row ticket-foot">
+                <span className="ticket-stats">
                   {f.minutes > 0 && <span>{fmtDuration(f.minutes)}</span>}
                   <span>{fmtDistance(f.distanceKm, units)}</span>
-                </div>
+                </span>
+                <span className="ticket-end">
+                  <span className="ticket-index">{String(i + 1).padStart(2, '0')}</span>
+                  {!readOnly && (
+                    <span className="flight-actions">
+                      <button
+                        type="button"
+                        title="Edit flight"
+                        aria-label={`Edit flight ${f.from} to ${f.to}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onEdit(f)
+                        }}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Remove flight"
+                        aria-label={`Remove flight ${f.from} to ${f.to}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onDelete(f.id)
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </span>
+                  )}
+                </span>
               </div>
-              {!readOnly && (
-              <div className="flight-actions">
-                <button
-                  type="button"
-                  title="Edit flight"
-                  aria-label={`Edit flight ${f.from} to ${f.to}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onEdit(f)
-                  }}
-                >
-                  <Pencil size={13} />
-                </button>
-                <button
-                  type="button"
-                  title="Remove flight"
-                  aria-label={`Remove flight ${f.from} to ${f.to}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onDelete(f.id)
-                  }}
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-              )}
             </li>
             {stayNights !== null && stayNights > 0 && (
               <li className="stay-chip" aria-label={`${stayNights} nights in ${f.toAirport.city}`}>
