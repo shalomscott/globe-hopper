@@ -9,6 +9,7 @@ import {
 } from 'd3-geo'
 import { feature, mesh, neighbors } from 'topojson-client'
 import worldData from 'world-atlas/countries-110m.json'
+import usStates from '../data/us-states.json'
 import earthTintUrl from '../assets/earth-tint.webp'
 import { AIRPORTS } from '../data/airports'
 import { antisolarPoint, subsolarPoint } from '../lib/sun'
@@ -88,10 +89,29 @@ const OCEAN_EDGE = 'rgb(24,82,150)'
 const LAND_FILL = 'rgb(139,190,108)'
 // Coastline and country borders share one style: a multiply stroke, so each
 // line reads as a darkened shade of whatever terrain (or ocean) it crosses —
-// classic printed-atlas linework. Country borders are a touch heavier and
-// fade away as the camera pulls up to altitude.
+// classic printed-atlas linework. Inland borders fade away as the camera
+// pulls up to altitude; the coast stays.
 const BORDER_MULT = 'rgb(158,164,176)' // multiply → ~38% darkening of the underlay
 const GRATICULE_STROKE = 'rgba(255,255,255,0.07)'
+
+// --- zoom & linework tuning ---
+// zoom 1 fits the whole globe: its on-screen radius is min(w,h) × 0.42 × zoom.
+// Because zoom is relative to the canvas, a fixed ceiling shows far less
+// ground detail on a phone than on a desktop window — so canvases smaller
+// than ZOOM_REF_PX get their ceiling raised in proportion, and max zoom-in
+// reaches the same street-level scale everywhere.
+const MIN_ZOOM = 0.7
+const MAX_ZOOM = 8 // ceiling on a desktop-sized canvas (was 6.5)
+const ZOOM_REF_PX = 700 // canvas min-dimension where MAX_ZOOM applies as-is
+const WHEEL_ZOOM_RATE = 0.0016 // scroll sensitivity
+// Coastline, country and US-state borders share one stroke. It thickens
+// gently as the camera comes down (zoom^growth, capped) so linework keeps
+// its presence when a country fills the screen.
+const BORDER_WIDTH = 1.25 // px at zoom 1
+const BORDER_ZOOM_GROWTH = 0.22 // exponent: width multiplier is zoom^this
+const BORDER_MAX_THICKEN = 1.9 // …capped at this ×
+const BORDER_FADE_START = 1.15 // inland borders fade in past this zoom
+const BORDER_FADE_SPAN = 0.45 // …and are fully opaque this much later
 const ATMO = [125, 211, 252]
 const ATMO_A = 0.36
 const LIMB_A = 0.34
@@ -271,6 +291,10 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
   useEffect(() => {
     const prev = new Map(geomsRef.current.map((g) => [g.flight.id, g]))
     const now = performance.now()
+    // Round trips / repeated legs trace identical great circles and would
+    // stack into one unreadable line — each repeat of an A↔B pair arcs a
+    // little higher than the one before, so out and back read as two lines.
+    const repeats = new Map<string, number>()
     geomsRef.current = props.flights.map((flight) => {
       const from: [number, number] = [flight.fromAirport.lon, flight.fromAirport.lat]
       const to: [number, number] = [flight.toAirport.lon, flight.toAirport.lat]
@@ -280,13 +304,17 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         { length: ARC_SAMPLES + 1 },
         (_, i) => interp(i / ARC_SAMPLES) as [number, number],
       )
+      const pairKey = flight.from < flight.to ? `${flight.from}|${flight.to}` : `${flight.to}|${flight.from}`
+      const repeat = repeats.get(pairKey) ?? 0
+      repeats.set(pairKey, repeat + 1)
+      const baseLift = 0.1 * Math.min(1, angular / (Math.PI / 3))
       const existing = prev.get(flight.id)
       return {
         flight,
         samples,
         interp,
         angular,
-        lift: 0.1 * Math.min(1, angular / (Math.PI / 3)),
+        lift: baseLift + repeat * Math.max(0.045, baseLift * 0.55),
         birth: existing?.birth ?? now,
       }
     })
@@ -411,18 +439,18 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
           .scale(MW / (2 * Math.PI))
           .translate([MW / 2, MH / 2])
         const eqPath = geoPath(eq, mg)
-        // tint pass — G/B only. fill + stroke so neighboring fills leave no
-        // antialiased seams; the stroke's half-texel coastal bloat is harmless
-        // here because these channels aren't the land/ocean decision.
+        // tint pass — G/B only, fill without stroke. A stroke would push each
+        // country's tint ~a texel across the shared border (whoever draws
+        // last wins), which zoomed in reads as a shade band beside the border
+        // line. Plain fills keep the tint transition centered on the border
+        // vector; any hairline seam between antialiased fills lands exactly
+        // under the drawn border stroke, so it never shows.
         countries.features.forEach((f: any, i: number) => {
           const [wc, ld] = TINT_CLASSES[countryTint[i]]
           mg.fillStyle = `rgb(0,${Math.round(128 + wc * 100)},${Math.round(128 + ld * 100)})`
-          mg.strokeStyle = mg.fillStyle
-          mg.lineWidth = 1
           mg.beginPath()
           eqPath(f)
           mg.fill()
-          mg.stroke()
         })
         // coverage pass — R only, fill without stroke so the land edge sits
         // exactly on the coast vectors (a stroke would push it half a texel
@@ -733,22 +761,26 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.stroke()
 
       // multiply strokes: every border line is a darkened shade of the
-      // terrain it sits on, so coast and country linework match by nature
+      // terrain it sits on, so coast, country and state linework match by
+      // nature — and share one width, which grows gently with zoom
       ctx.save()
       ctx.globalCompositeOperation = 'multiply'
       ctx.lineJoin = 'round'
       ctx.strokeStyle = BORDER_MULT
+      ctx.lineWidth =
+        BORDER_WIDTH * Math.min(BORDER_MAX_THICKEN, Math.max(1, Math.pow(v.zoom, BORDER_ZOOM_GROWTH)))
       ctx.beginPath()
       path(coastline)
-      ctx.lineWidth = 1.25
       ctx.stroke()
-      // country borders only exist near the ground — fade in past zoom ~1.15
-      const borderFade = Math.max(0, Math.min(1, (v.zoom - 1.15) / 0.45))
+      // inland borders only exist near the ground — fade in as you descend
+      const borderFade = Math.max(0, Math.min(1, (v.zoom - BORDER_FADE_START) / BORDER_FADE_SPAN))
       if (borderFade > 0.01) {
         ctx.globalAlpha = borderFade
         ctx.beginPath()
         path(borders)
-        ctx.lineWidth = 1.5
+        ctx.stroke()
+        ctx.beginPath()
+        path(usStates as any)
         ctx.stroke()
         ctx.globalAlpha = 1
       }
@@ -799,7 +831,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       // --- flights ---
       const geoms = geomsRef.current
       const selectedId = propsRef.current.selectedId
-      const badges: Array<{ x: number; y: number; id: string }> = []
+      const badgeCandidates: Array<{ x: number; y: number; id: string; idx: number; selected: boolean }> = []
       const labels = new Map<string, { p: [number, number]; iata: string }>()
 
       // overlay elements (arcs, dots, badges, labels) grow gently with zoom:
@@ -920,46 +952,81 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         if (progress > 0.05) drawEndpoint(0)
         if (progress >= 1) drawEndpoint(1)
 
-        // numbered midpoint badge (matches the flight cards)
+        // numbered midpoint badge (matches the flight cards) — collected now,
+        // drawn after every arc so overlaps can be resolved first
         if (geoms.length > 1 && progress >= 1) {
           const mid = projectLifted(geom.interp(0.5), geom.lift, cx, cy)
-          if (mid) {
-            badges.push({ x: mid[0], y: mid[1], id: geom.flight.id })
-            ctx.beginPath()
-            ctx.arc(mid[0], mid[1], 10 * es, 0, Math.PI * 2)
-            ctx.fillStyle = selected ? '#7dd3fc' : LABEL_BG
-            ctx.fill()
-            ctx.strokeStyle = selected ? 'rgba(255,255,255,0.9)' : 'rgba(176,214,255,0.45)'
-            ctx.lineWidth = 1
-            ctx.stroke()
-            ctx.fillStyle = selected ? '#08222e' : LABEL_TEXT
-            ctx.font = `650 ${(11.5 * es).toFixed(1)}px system-ui, -apple-system, sans-serif`
-            ctx.textAlign = 'center'
-            ctx.textBaseline = 'middle'
-            ctx.fillText(String(idx + 1), mid[0], mid[1] + 0.5)
-          }
+          if (mid) badgeCandidates.push({ x: mid[0], y: mid[1], id: geom.flight.id, idx, selected })
         }
       })
-      badgesRef.current = badges
 
-      // airport labels (drawn last so they sit above arcs)
-      ctx.font = `600 ${(12.5 * es).toFixed(1)}px system-ui, -apple-system, sans-serif`
+      // Badge declutter: where numbers would pile up, only one shows — the
+      // selected flight first, then earlier legs beat later ones. A badge
+      // that would sit under an airport label gives way too (the label wins);
+      // the selected badge always shows, drawn above the labels.
+      const labelFont = `600 ${(12.5 * es).toFixed(1)}px system-ui, -apple-system, sans-serif`
+      ctx.font = labelFont
+      const labelList = [...labels.values()].map(({ p, iata }) => ({
+        p,
+        iata,
+        tw: ctx.measureText(iata).width,
+      }))
+      const labelRects = labelList.map((l) => ({
+        x: l.p[0] - l.tw / 2 - 6 * es,
+        y: l.p[1] - 16 * es - 9.5 * es,
+        w: l.tw + 12 * es,
+        h: 19 * es,
+      }))
+      const badgeR = 10 * es
+      const shownBadges: typeof badgeCandidates = []
+      const byPriority = [...badgeCandidates].sort(
+        (a, b) => Number(b.selected) - Number(a.selected) || a.idx - b.idx,
+      )
+      for (const c of byPriority) {
+        const hitsBadge = shownBadges.some((s) => Math.hypot(s.x - c.x, s.y - c.y) < badgeR * 2 + 2)
+        const hitsLabel = labelRects.some(
+          (r) => c.x > r.x - badgeR && c.x < r.x + r.w + badgeR && c.y > r.y - badgeR && c.y < r.y + r.h + badgeR,
+        )
+        if (c.selected || (!hitsBadge && !hitsLabel)) shownBadges.push(c)
+      }
+      badgesRef.current = shownBadges
+
+      const drawBadge = (c: (typeof badgeCandidates)[number]) => {
+        ctx.beginPath()
+        ctx.arc(c.x, c.y, badgeR, 0, Math.PI * 2)
+        ctx.fillStyle = c.selected ? '#7dd3fc' : LABEL_BG
+        ctx.fill()
+        ctx.strokeStyle = c.selected ? 'rgba(255,255,255,0.9)' : 'rgba(176,214,255,0.45)'
+        ctx.lineWidth = 1
+        ctx.stroke()
+        ctx.fillStyle = c.selected ? '#08222e' : LABEL_TEXT
+        ctx.font = `650 ${(11.5 * es).toFixed(1)}px system-ui, -apple-system, sans-serif`
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(String(c.idx + 1), c.x, c.y + 0.5)
+      }
+      for (const c of shownBadges) if (!c.selected) drawBadge(c)
+
+      // airport labels (drawn above arcs and unselected badges)
+      ctx.font = labelFont
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      for (const { p, iata } of labels.values()) {
-        const tw = ctx.measureText(iata).width
-        const bx = p[0]
-        const by = p[1] - 16 * es
+      for (let i = 0; i < labelList.length; i++) {
+        const { p, iata } = labelList[i]
+        const r = labelRects[i]
         ctx.fillStyle = LABEL_BG
         ctx.beginPath()
-        ctx.roundRect(bx - tw / 2 - 6 * es, by - 9.5 * es, tw + 12 * es, 19 * es, 9.5 * es)
+        ctx.roundRect(r.x, r.y, r.w, r.h, r.h / 2)
         ctx.fill()
         ctx.strokeStyle = 'rgba(255,255,255,0.12)'
         ctx.lineWidth = 1
         ctx.stroke()
         ctx.fillStyle = LABEL_TEXT
-        ctx.fillText(iata, bx, by + 0.5)
+        ctx.fillText(iata, p[0], p[1] - 16 * es + 0.5)
       }
+
+      // the selected flight's number stays readable above everything
+      for (const c of shownBadges) if (c.selected) drawBadge(c)
 
       // --- playback: fly the trip ---
       if (v.playback && geoms.length) {
@@ -998,6 +1065,8 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
     raf = requestAnimationFrame(render)
 
     // --- interaction ---
+    // phones get a proportionally higher ceiling — see the zoom tuning block
+    const zoomMax = () => MAX_ZOOM * Math.max(1, ZOOM_REF_PX / Math.min(w, h))
     const pointers = new Map<number, { x: number; y: number }>()
     let pinchDist = 0
     let downAt = 0
@@ -1037,7 +1106,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
         const [a, b] = [...pointers.values()]
         const d = Math.hypot(a.x - b.x, a.y - b.y)
         if (pinchDist > 0) {
-          v.zoom = Math.max(0.7, Math.min(6.5, v.zoom * (d / pinchDist)))
+          v.zoom = Math.max(MIN_ZOOM, Math.min(zoomMax(), v.zoom * (d / pinchDist)))
         }
         pinchDist = d
         interact()
@@ -1088,7 +1157,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      v.zoom = Math.max(0.7, Math.min(6.5, v.zoom * Math.exp(-e.deltaY * 0.0016)))
+      v.zoom = Math.max(MIN_ZOOM, Math.min(zoomMax(), v.zoom * Math.exp(-e.deltaY * WHEEL_ZOOM_RATE)))
       interact()
     }
 
