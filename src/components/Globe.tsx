@@ -17,7 +17,6 @@ import type { ResolvedFlight } from '../types'
 
 export interface GlobeHandle {
   playTrip(): void
-  stop(): void
 }
 
 interface GlobeProps {
@@ -26,7 +25,7 @@ interface GlobeProps {
   onSelect(id: string | null): void
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+// world-atlas ships untyped TopoJSON — `any` at the boundary, typed after.
 const world = worldData as any
 const countries = feature(world, world.objects.countries) as any
 const borders = mesh(world, world.objects.countries, (a: any, b: any) => a !== b)
@@ -338,9 +337,6 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       v.vLambda = 0
       v.vPhi = 0
       propsRef.current.onSelect(null)
-    },
-    stop() {
-      view.current.playback = null
     },
   }))
 
@@ -1183,7 +1179,7 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       canvas.removeEventListener('wheel', onWheel)
       canvas.removeEventListener('dblclick', onDblClick)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // mount-once by design: the render loop reads live props via propsRef
   }, [])
 
   return (

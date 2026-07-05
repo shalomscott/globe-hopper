@@ -1,4 +1,5 @@
-import { fmtDuration, kmToMi } from '../lib/geo'
+import { fmtDuration } from '../lib/format'
+import { kmToMi } from '../lib/geo'
 import type { ResolvedFlight } from '../types'
 
 interface StatsBarProps {

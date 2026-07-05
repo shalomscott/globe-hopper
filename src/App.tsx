@@ -7,7 +7,8 @@ import { FlightList } from './components/FlightList'
 import { FlightPeek } from './components/FlightPeek'
 import { StatsBar } from './components/StatsBar'
 import { getAirport } from './lib/airports'
-import { distanceKm, fmtDistance } from './lib/geo'
+import { fmtDistance } from './lib/format'
+import { distanceKm } from './lib/geo'
 import { encodeTrip, EXAMPLE_TRIP, loadInitialTrip, loadLocal, newId, saveLocal, writeHash } from './lib/encoding'
 import type { Flight, ResolvedFlight, Trip } from './types'
 
@@ -54,6 +55,7 @@ export default function App() {
   const [showHint, setShowHint] = useState(
     () => !localStorage.getItem('globe-hopper-hint-seen'),
   )
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const globeRef = useRef<GlobeHandle>(null)
   const toastTimer = useRef<number>(0)
 
@@ -120,7 +122,6 @@ export default function App() {
   const hasFlights = flights.length > 0
   const viewing = mode === 'view'
   const totalKm = useMemo(() => flights.reduce((s, f) => s + f.distanceKm, 0), [flights])
-  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
 
   const hasContent = (t: Trip | null): t is Trip =>
     !!t && (t.flights.length > 0 || !!t.title.trim())

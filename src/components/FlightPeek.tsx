@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Pencil, Plane, Trash2, X } from 'lucide-react'
-import { fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/geo'
+import { fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/format'
 import { arrivalOf } from '../lib/time'
 import type { ResolvedFlight } from '../types'
 

@@ -1,7 +1,7 @@
 import { Fragment } from 'react'
 import { MoonStar, Pencil, Plane, Trash2 } from 'lucide-react'
-import { daysBetween, fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/geo'
-import { arrivalOf } from '../lib/time'
+import { fmtDate, fmtDistance, fmtDuration, fmtTime } from '../lib/format'
+import { arrivalOf, daysBetween } from '../lib/time'
 import type { ResolvedFlight } from '../types'
 
 interface FlightListProps {

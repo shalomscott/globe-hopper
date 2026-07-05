@@ -19,7 +19,6 @@ export function AirportInput({ label, value, onChange, placeholder }: AirportInp
   const [open, setOpen] = useState(false)
   const [results, setResults] = useState<Airport[]>([])
   const [highlight, setHighlight] = useState(0)
-  const inputRef = useRef<HTMLInputElement>(null)
   const lastValue = useRef(value)
 
   // Sync display when the value is changed from outside (swap, prefill, edit).
@@ -71,7 +70,6 @@ export function AirportInput({ label, value, onChange, placeholder }: AirportInp
       <label className="field-label">
         {label}
         <input
-          ref={inputRef}
           type="text"
           value={query}
           placeholder={placeholder ?? 'City or airport code'}

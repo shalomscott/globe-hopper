@@ -1,9 +1,18 @@
 import tzLookup from '@photostructure/tz-lookup'
-import { daysBetween } from './geo'
 import type { Airport, ResolvedFlight } from '../types'
 
 // All flight times in the app are wall-clock local to their airport; this
-// module is the one place that converts between those and real instants.
+// module is the one place that converts between those and real instants
+// (plus plain calendar-date arithmetic on YYYY-MM-DD strings).
+
+/** Whole days between two YYYY-MM-DD calendar dates (b - a). */
+export function daysBetween(a: string, b: string): number {
+  const pa = a.split('-').map(Number)
+  const pb = b.split('-').map(Number)
+  const da = Date.UTC(pa[0], pa[1] - 1, pa[2])
+  const db = Date.UTC(pb[0], pb[1] - 1, pb[2])
+  return Math.round((db - da) / 86_400_000)
+}
 
 const zoneCache = new Map<string, string>()
 

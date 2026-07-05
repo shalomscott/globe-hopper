@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowLeftRight, Check, Plus } from 'lucide-react'
 import { AirportInput } from './AirportInput'
 import { getAirport } from '../lib/airports'
-import { fmtDuration, fmtTime } from '../lib/geo'
+import { fmtDuration, fmtTime } from '../lib/format'
 import { arrivalOf, minutesFromLanding } from '../lib/time'
 import type { Flight, ResolvedFlight } from '../types'
 
