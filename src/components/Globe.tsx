@@ -12,6 +12,8 @@ import worldData from 'world-atlas/countries-110m.json'
 import usStates from '../data/us-states.json'
 import earthTintUrl from '../assets/earth-tint.webp'
 import { AIRPORTS } from '../data/airports'
+import { cityFaces } from '../data/cityModels'
+import { cityTint, faceFill } from '../lib/cityKit'
 import { antisolarPoint, subsolarPoint } from '../lib/sun'
 import type { ResolvedFlight } from '../types'
 
@@ -112,6 +114,14 @@ const BORDER_ZOOM_GROWTH = 0.22 // exponent: width multiplier is zoom^this
 const BORDER_MAX_THICKEN = 1.9 // …capped at this ×
 const BORDER_FADE_START = 1.15 // inland borders fade in past this zoom
 const BORDER_FADE_SPAN = 0.45 // …and are fully opaque this much later
+// --- miniature cities ---
+// Low-poly dioramas stand at the trip's airports (hand-made landmarks in
+// cityModels.ts, a procedural town elsewhere). They rise out of the ground
+// once the camera drops past CITY_ZOOM_START.
+const CITY_ZOOM_START = 3.0 // cities appear past this zoom...
+const CITY_ZOOM_SPAN = 0.5 // ...and are fully grown this much later
+const CITY_UNIT = 0.016 // one model unit in globe radii — overall city size
+const CITY_LEAN = 0.55 // extra screen-up shear per unit height, so facades read even at screen center
 const ATMO = [125, 211, 252]
 const ATMO_A = 0.36
 const LIMB_A = 0.34
@@ -235,6 +245,12 @@ function easeOut(t: number): number {
   return 1 - Math.pow(1 - t, 3)
 }
 
+function easeOutBack(t: number): number {
+  // settles at 1 with a small overshoot on the way — the "city founded" pop
+  const c1 = 1.70158
+  return 1 + (c1 + 1) * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+}
+
 /** Rotation that centers the view on [lon, lat]. */
 function rotationFor(p: [number, number]): [number, number] {
   return [-p[0], Math.max(-75, Math.min(75, -p[1]))]
@@ -353,6 +369,9 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
 
     const v = view.current
     v.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    // per-airport rise state for the miniature cities (0 = buried, 1 = up)
+    const cityAnims = new Map<string, number>()
 
     let w = container.clientWidth
     let h = container.clientHeight
@@ -827,6 +846,166 @@ export const Globe = forwardRef<GlobeHandle, GlobeProps>(function Globe(props, r
       ctx.beginPath()
       ctx.arc(cx, cy, R, 0, Math.PI * 2)
       ctx.fill()
+
+      // --- miniature cities ---
+      // Tiny flat-shaded 3D dioramas at the itinerary stops, projected
+      // through the same orthographic camera as the globe: backface-culled by
+      // screen winding, painter-sorted, each face Lambert-lit by the real sun
+      // (so cities keep local time — dark facades and warm windows at night).
+      // A slight screen-up shear per unit height (CITY_LEAN) keeps facades
+      // readable when a city sits at screen center, where a true top-down
+      // view would show only roofs.
+      const cityGate = Math.max(0, Math.min(1, (v.zoom - CITY_ZOOM_START) / CITY_ZOOM_SPAN))
+      {
+        const lam0 = (-v.rot[0] * Math.PI) / 180
+        const phi0 = (-v.rot[1] * Math.PI) / 180
+        const cosP = Math.cos(phi0)
+        const sinP = Math.sin(phi0)
+        const cosL = Math.cos(lam0)
+        const sinL = Math.sin(lam0)
+        const bE = [-sinL, cosL, 0]
+        const bN = [-sinP * cosL, -sinP * sinL, cosP]
+        const bF = [cosP * cosL, cosP * sinL, sinP]
+        const stops = new Map<string, { lon: number; lat: number }>()
+        for (const g of geomsRef.current) {
+          stops.set(g.flight.fromAirport.iata, g.flight.fromAirport)
+          stops.set(g.flight.toAirport.iata, g.flight.toAirport)
+        }
+        const cities: Array<{
+          iata: string
+          up: number[]
+          eL: number[]
+          nL: number[]
+          depthC: number
+          anim: number
+        }> = []
+        for (const [iata, ap] of stops) {
+          const prev = cityAnims.get(iata) ?? 0
+          const anim = prev + (cityGate - prev) * (1 - Math.exp(-dt * 6))
+          cityAnims.set(iata, anim)
+          if (anim < 0.02) continue
+          const la = (ap.lat * Math.PI) / 180
+          const lo = (ap.lon * Math.PI) / 180
+          const up = [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)]
+          const depthC = up[0] * bF[0] + up[1] * bF[1] + up[2] * bF[2]
+          if (depthC < 0.18) continue // over the horizon (or nearly): skip
+          const eL = [-Math.sin(lo), Math.cos(lo), 0]
+          const nL = [
+            up[1] * eL[2] - up[2] * eL[1],
+            up[2] * eL[0] - up[0] * eL[2],
+            up[0] * eL[1] - up[1] * eL[0],
+          ]
+          cities.push({ iata, up, eL, nL, depthC, anim })
+        }
+        cities.sort((a, b) => a.depthC - b.depthC) // far cities first
+        for (const c of cities) {
+          const limbFade = Math.min(1, (c.depthC - 0.18) / 0.22)
+          const rise = v.reducedMotion ? c.anim : Math.max(0, easeOutBack(Math.min(1, c.anim)))
+          const alpha = limbFade * Math.min(1, c.anim * 2.5)
+          const hs = CITY_UNIT * (0.5 + 0.5 * rise) // footprint eases open...
+          const vs = CITY_UNIT * rise // ...while buildings grow out of the ground
+          const [ux, uy, uz] = c.up
+          const { eL, nL } = c
+          // city local time, from the same sun as the terminator: night dims
+          // and cools the palette to match the darkened terrain underneath
+          const dSun = ux * sun.vec[0] + uy * sun.vec[1] + uz * sun.vec[2]
+          const tint = cityTint(dSun)
+          ctx.globalAlpha = alpha
+          // soft contact shadow: the ground circle, projected exactly via the
+          // screen images of the local tangent vectors
+          const X0 = cx + R * (ux * bE[0] + uy * bE[1])
+          const Y0 = cy - R * (ux * bN[0] + uy * bN[1] + uz * bN[2])
+          const fr = 1.1 * hs * R
+          ctx.save()
+          ctx.globalCompositeOperation = 'multiply'
+          ctx.transform(
+            (eL[0] * bE[0] + eL[1] * bE[1]) * fr,
+            -(eL[0] * bN[0] + eL[1] * bN[1]) * fr,
+            (nL[0] * bE[0] + nL[1] * bE[1]) * fr,
+            -(nL[0] * bN[0] + nL[1] * bN[1] + nL[2] * bN[2]) * fr,
+            X0,
+            Y0,
+          )
+          const shadow = ctx.createRadialGradient(0, 0, 0.15, 0, 0, 1)
+          shadow.addColorStop(0, 'rgb(202,205,215)')
+          shadow.addColorStop(1, 'rgb(255,255,255)')
+          ctx.fillStyle = shadow
+          ctx.beginPath()
+          ctx.arc(0, 0, 1, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.restore()
+          // project every face, cull, shade, then paint far-to-near — ground
+          // plates (flat faces) go down first as an underlay so a large water
+          // or plaza polygon can never cover the buildings standing on it
+          const draws: Array<{ xs: number[]; ys: number[]; depth: number; fill: string }> = []
+          const flats: typeof draws = []
+          for (const face of cityFaces(c.iata)) {
+            if (face.water) continue // the map has the real sea under every city
+            const npts = face.pts.length
+            const xs = new Array<number>(npts)
+            const ys = new Array<number>(npts)
+            const wx = new Array<number>(npts)
+            const wy = new Array<number>(npts)
+            const wz = new Array<number>(npts)
+            let depth = 0
+            for (let i = 0; i < npts; i++) {
+              const [mx, my, mz] = face.pts[i]
+              const ex = mx * hs
+              const ny = my * hs
+              const uzs = 1 + mz * vs
+              const gx = eL[0] * ex + nL[0] * ny + ux * uzs
+              const gy = eL[1] * ex + nL[1] * ny + uy * uzs
+              const gz = nL[2] * ny + uz * uzs
+              wx[i] = gx
+              wy[i] = gy
+              wz[i] = gz
+              xs[i] = cx + R * (gx * bE[0] + gy * bE[1])
+              ys[i] = cy - R * (gx * bN[0] + gy * bN[1] + gz * bN[2]) - mz * vs * R * CITY_LEAN
+              depth += gx * bF[0] + gy * bF[1] + gz * bF[2]
+            }
+            // backface cull by screen winding (outward faces wind negative)
+            let area = 0
+            for (let i = 0; i < npts; i++) {
+              const j = (i + 1) % npts
+              area += xs[i] * ys[j] - xs[j] * ys[i]
+            }
+            if (area >= -0.5) continue
+            let lam = 0
+            if (!face.flat && !face.win) {
+              const ax = wx[1] - wx[0]
+              const ay = wy[1] - wy[0]
+              const az = wz[1] - wz[0]
+              const bx = wx[2] - wx[0]
+              const by = wy[2] - wy[0]
+              const bz = wz[2] - wz[0]
+              const nx = ay * bz - az * by
+              const nyv = az * bx - ax * bz
+              const nz = ax * by - ay * bx
+              const nlen = Math.hypot(nx, nyv, nz) || 1
+              lam = Math.max(0, (nx * sun.vec[0] + nyv * sun.vec[1] + nz * sun.vec[2]) / nlen)
+            }
+            ;(face.flat ? flats : draws).push({
+              xs,
+              ys,
+              depth: depth / npts,
+              fill: faceFill(face, lam, tint),
+            })
+          }
+          draws.sort((a, b) => a.depth - b.depth)
+          for (const d of [...flats, ...draws]) {
+            ctx.fillStyle = d.fill
+            ctx.strokeStyle = d.fill // hairline stroke seals AA seams between faces
+            ctx.lineWidth = 0.6
+            ctx.beginPath()
+            ctx.moveTo(d.xs[0], d.ys[0])
+            for (let i = 1; i < d.xs.length; i++) ctx.lineTo(d.xs[i], d.ys[i])
+            ctx.closePath()
+            ctx.fill()
+            ctx.stroke()
+          }
+          ctx.globalAlpha = 1
+        }
+      }
 
       // --- flights ---
       const geoms = geomsRef.current
